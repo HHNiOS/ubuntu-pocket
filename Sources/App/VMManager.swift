@@ -4,35 +4,53 @@ import QemuBridge
 import UIKit
 
 enum GuestArch: String, CaseIterable, Identifiable {
-    case arm64 = "arm64"
     case x86_64 = "x86_64"
+    case arm64 = "arm64"
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
-        case .arm64: return "Ubuntu ARM64"
         case .x86_64: return "Ubuntu x86_64"
+        case .arm64: return "Ubuntu ARM64"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .x86_64: return "x86_64"
+        case .arm64: return "ARM64"
         }
     }
 
     var dylibName: String {
         switch self {
-        case .arm64: return "libqemu-aarch64.dylib"
         case .x86_64: return "libqemu-x86_64.dylib"
+        case .arm64: return "libqemu-aarch64.dylib"
         }
     }
 
     var kernelName: String { "vmlinuz-\(rawValue)" }
     var initrdName: String { "initrd-\(rawValue)" }
     var diskName: String { "ubuntu-\(rawValue).img" }
+    var compressedDiskName: String { "ubuntu-\(rawValue).img.gz" }
 }
 
 final class VMManager: ObservableObject {
-    @Published var selectedArch: GuestArch = .arm64
-    @Published var memoryMB: Int = 1024
-    @Published var cpuCores: Int = 2
+    @Published var selectedArch: GuestArch {
+        didSet {
+            UserDefaults.standard.set(selectedArch.rawValue, forKey: "selectedArch")
+            refreshStatus()
+        }
+    }
+    @Published var memoryMB: Int {
+        didSet { UserDefaults.standard.set(memoryMB, forKey: "memoryMB") }
+    }
+    @Published var cpuCores: Int {
+        didSet { UserDefaults.standard.set(cpuCores, forKey: "cpuCores") }
+    }
     @Published var isRunning: Bool = false
+    @Published var isPreparingImages: Bool = false
     @Published var jitEnabled: Bool = false
     @Published var keepAwake: Bool = false
     @Published var statusMessage: String = "Ready"
@@ -48,6 +66,15 @@ final class VMManager: ObservableObject {
     var onSerialOutput: (([UInt8]) -> Void)?
 
     init() {
+        let savedArch = UserDefaults.standard.string(forKey: "selectedArch")
+        self.selectedArch = GuestArch(rawValue: savedArch ?? "") ?? .x86_64
+
+        let savedMem = UserDefaults.standard.integer(forKey: "memoryMB")
+        self.memoryMB = savedMem >= 512 ? savedMem : 1024
+
+        let savedCores = UserDefaults.standard.integer(forKey: "cpuCores")
+        self.cpuCores = (1...4).contains(savedCores) ? savedCores : 2
+
         refreshStatus()
     }
 
@@ -67,16 +94,36 @@ final class VMManager: ObservableObject {
         return dir
     }
 
+    var bundledImagesDir: URL? {
+        Bundle.main.url(forResource: "BundledImages", withExtension: nil)
+    }
+
+    func hasBundledImages(for arch: GuestArch) -> Bool {
+        guard let dir = bundledImagesDir else { return false }
+        let fm = FileManager.default
+        let hasKernel = fm.fileExists(atPath: dir.appendingPathComponent(arch.kernelName).path)
+        let hasDisk = fm.fileExists(atPath: dir.appendingPathComponent(arch.compressedDiskName).path) ||
+                      fm.fileExists(atPath: dir.appendingPathComponent(arch.diskName).path)
+        return hasKernel && hasDisk
+    }
+
     func refreshStatus() {
         jitEnabled = qb_is_jit_enabled()
+        let fm = FileManager.default
         let kernelURL = imagesDir.appendingPathComponent(selectedArch.kernelName)
         let diskURL = imagesDir.appendingPathComponent(selectedArch.diskName)
-        imagesReady = FileManager.default.fileExists(atPath: kernelURL.path) &&
-                      FileManager.default.fileExists(atPath: diskURL.path)
+        let docsReady = fm.fileExists(atPath: kernelURL.path) && fm.fileExists(atPath: diskURL.path)
+        let bundledReady = hasBundledImages(for: selectedArch)
+        imagesReady = docsReady || bundledReady
+
+        if isPreparingImages {
+            return
+        }
         if !imagesReady {
-            statusMessage = "Missing \(selectedArch.kernelName) / \(selectedArch.diskName) in Documents/images"
+            statusMessage = "Missing \(selectedArch.kernelName) / \(selectedArch.diskName)"
         } else if !isRunning {
-            statusMessage = jitEnabled ? "Ready (JIT Active)" : "Ready (Interpreter)"
+            let suffix = docsReady ? "" : " (Bundled)"
+            statusMessage = (jitEnabled ? "Ready (JIT)" : "Ready (No JIT)") + suffix
         }
     }
 
@@ -95,6 +142,17 @@ final class VMManager: ObservableObject {
         }
     }
 
+    func resetBundledImages() {
+        guard !isRunning, !isPreparingImages else { return }
+        let arch = selectedArch
+        let fm = FileManager.default
+        for name in [arch.kernelName, arch.initrdName, arch.diskName] {
+            let p = imagesDir.appendingPathComponent(name)
+            try? fm.removeItem(at: p)
+        }
+        ensureImagesReady(for: arch) { _ in }
+    }
+
     func toggleKeepAwake(_ enabled: Bool) {
         keepAwake = enabled
         UIApplication.shared.isIdleTimerDisabled = enabled
@@ -105,15 +163,89 @@ final class VMManager: ObservableObject {
         }
     }
 
-    func startVM() {
-        guard !isRunning else { return }
-        refreshStatus()
-        guard imagesReady else {
-            emitConsole("\r\n[UbuntuPocket] Missing image files in Documents/images/.\r\n" +
-                        "Expected: \(selectedArch.kernelName), \(selectedArch.initrdName) (optional), \(selectedArch.diskName)\r\n")
+    private func ensureImagesReady(for arch: GuestArch, completion: @escaping (Bool) -> Void) {
+        let fm = FileManager.default
+        let dstKernel = imagesDir.appendingPathComponent(arch.kernelName)
+        let dstInitrd = imagesDir.appendingPathComponent(arch.initrdName)
+        let dstDisk = imagesDir.appendingPathComponent(arch.diskName)
+
+        if fm.fileExists(atPath: dstKernel.path) && fm.fileExists(atPath: dstDisk.path) {
+            completion(true)
             return
         }
 
+        guard let bundleDir = bundledImagesDir, hasBundledImages(for: arch) else {
+            completion(false)
+            return
+        }
+
+        isPreparingImages = true
+        statusMessage = "Preparing \(arch.shortLabel) Ubuntu image..."
+        emitConsole("\r\n[UbuntuPocket] Extracting bundled \(arch.shortLabel) image (first run)...\r\n")
+
+        vmQueue.async { [weak self] in
+            guard let self = self else { return }
+            var extractErr: String?
+            do {
+                let srcKernel = bundleDir.appendingPathComponent(arch.kernelName)
+                if !fm.fileExists(atPath: dstKernel.path) && fm.fileExists(atPath: srcKernel.path) {
+                    try fm.copyItem(at: srcKernel, to: dstKernel)
+                }
+
+                let srcInitrd = bundleDir.appendingPathComponent(arch.initrdName)
+                if !fm.fileExists(atPath: dstInitrd.path) && fm.fileExists(atPath: srcInitrd.path) {
+                    try fm.copyItem(at: srcInitrd, to: dstInitrd)
+                }
+
+                if !fm.fileExists(atPath: dstDisk.path) {
+                    let srcGz = bundleDir.appendingPathComponent(arch.compressedDiskName)
+                    let srcRaw = bundleDir.appendingPathComponent(arch.diskName)
+                    if fm.fileExists(atPath: srcGz.path) {
+                        let tmpDisk = self.imagesDir.appendingPathComponent(arch.diskName + ".tmp")
+                        try? fm.removeItem(at: tmpDisk)
+                        let rc = qb_gunzip_file(srcGz.path, tmpDisk.path)
+                        if rc != 0 {
+                            extractErr = "Decompress failed (errno \(rc))"
+                        } else {
+                            try fm.moveItem(at: tmpDisk, to: dstDisk)
+                        }
+                    } else if fm.fileExists(atPath: srcRaw.path) {
+                        try fm.copyItem(at: srcRaw, to: dstDisk)
+                    }
+                }
+            } catch {
+                extractErr = error.localizedDescription
+            }
+
+            DispatchQueue.main.async {
+                self.isPreparingImages = false
+                self.refreshStatus()
+                if let err = extractErr {
+                    self.statusMessage = err
+                    self.emitConsole("\r\n[UbuntuPocket] \(err)\r\n")
+                    completion(false)
+                } else {
+                    completion(true)
+                }
+            }
+        }
+    }
+
+    func startVM() {
+        guard !isRunning, !isPreparingImages else { return }
+        let arch = selectedArch
+        ensureImagesReady(for: arch) { [weak self] ok in
+            guard let self = self else { return }
+            guard ok else {
+                self.emitConsole("\r\n[UbuntuPocket] Missing image files in Documents/images/.\r\n" +
+                                 "Expected: \(arch.kernelName), \(arch.initrdName) (optional), \(arch.diskName)\r\n")
+                return
+            }
+            self.launchQemu(arch: arch)
+        }
+    }
+
+    private func launchQemu(arch: GuestArch) {
         var fds: [Int32] = [-1, -1]
         let pairRc = qb_create_serial_pair(&fds)
         guard pairRc == 0 else {
@@ -143,11 +275,11 @@ final class VMManager: ObservableObject {
         source.resume()
         serialReadSource = source
 
-        let args = buildQemuArgs(arch: selectedArch, serialFD: qemuFD)
-        let dylib = selectedArch.dylibName
+        let args = buildQemuArgs(arch: arch, serialFD: qemuFD)
+        let dylib = arch.dylibName
 
         isRunning = true
-        statusMessage = jitEnabled ? "Running \(selectedArch.displayName) (JIT)" : "Running \(selectedArch.displayName)"
+        statusMessage = jitEnabled ? "Running \(arch.shortLabel) (JIT)" : "Running \(arch.shortLabel)"
         beginBgTask()
 
         vmQueue.async { [weak self] in

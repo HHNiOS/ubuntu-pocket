@@ -20,6 +20,9 @@ targets:
       - path: Sources/QemuBridge
         compilerFlags:
           - -Wno-shorten-64-to-32
+      - path: Resources/BundledImages
+        type: folder
+        optional: true
     dependencies:
       - package: SwiftTerm
       - sdk: AVFoundation.framework
@@ -32,7 +35,7 @@ targets:
         SWIFT_VERSION: "5.0"
         INFOPLIST_FILE: Sources/App/Info.plist
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Sources/QemuBridge"
-        OTHER_LDFLAGS: "-ObjC"
+        OTHER_LDFLAGS: "-ObjC -lz"
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"

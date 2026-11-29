@@ -6,3 +6,4 @@ dist/
 *.ipa
 *.xcodeproj/
 .DS_Store
+Resources/BundledImages/
