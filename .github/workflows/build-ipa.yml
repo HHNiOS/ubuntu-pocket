@@ -91,9 +91,12 @@ jobs:
           xcodebuild \
             -project UbuntuPocket.xcodeproj \
             -scheme UbuntuPocket \
+            -destination 'generic/platform=iOS' \
             -sdk iphoneos \
             -configuration Release \
             -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -103,7 +106,7 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/UbuntuPocket.app"
           mkdir -p "${APP_PATH}/Frameworks"
-          cp Build/Frameworks/libqemu-*.dylib "${APP_PATH}/Frameworks/" || true
+          cp Build/Frameworks/libqemu-*.dylib "${APP_PATH}/Frameworks/"
           mkdir -p Payload
           cp -R "${APP_PATH}" Payload/
           zip -r -9 UbuntuPocket-unsigned.ipa Payload
