@@ -130,14 +130,26 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
   MAC_SDK="$(xcrun --sdk macosx --show-sdk-path)"
   MAC_CC="$(xcrun --sdk macosx -f clang)"
   MAC_CXX="$(xcrun --sdk macosx -f clang++)"
+  mkdir -p "${WORK_DIR}/bin"
+
+  cat > "${WORK_DIR}/bin/mac-clang" <<EOF
+#!/usr/bin/env bash
+exec "${MAC_CC}" -isysroot "${MAC_SDK}" "\$@"
+EOF
+  cat > "${WORK_DIR}/bin/mac-clang++" <<EOF
+#!/usr/bin/env bash
+exec "${MAC_CXX}" -isysroot "${MAC_SDK}" "\$@"
+EOF
+  chmod +x "${WORK_DIR}/bin/mac-clang" "${WORK_DIR}/bin/mac-clang++"
+
   cat > "${WORK_DIR}/macos-native.txt" <<EOF
 [binaries]
-c = ['${MAC_CC}', '-isysroot', '${MAC_SDK}']
-cpp = ['${MAC_CXX}', '-isysroot', '${MAC_SDK}']
+c = '${WORK_DIR}/bin/mac-clang'
+cpp = '${WORK_DIR}/bin/mac-clang++'
 ar = '$(xcrun --sdk macosx -f ar)'
 strip = '$(xcrun --sdk macosx -f strip)'
 EOF
-  mkdir -p "${WORK_DIR}/bin"
+
   REAL_MESON="$(command -v meson)"
   cat > "${WORK_DIR}/bin/meson" <<EOF
 #!/usr/bin/env bash
@@ -151,18 +163,41 @@ EOF
   export PATH="${WORK_DIR}/bin:${PATH}"
   export MESON="${WORK_DIR}/bin/meson"
 
-  export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
-  export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
+  export CC_FOR_BUILD="${WORK_DIR}/bin/mac-clang"
+  export CXX_FOR_BUILD="${WORK_DIR}/bin/mac-clang++"
+
+  cat > "${WORK_DIR}/ios_compat.h" <<'EOF'
+#ifndef QEMU_IOS_COMPAT_H
+#define QEMU_IOS_COMPAT_H
+#if defined(__APPLE__) && !defined(__cplusplus)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <unistd.h>
+#include <stdlib.h>
+#include <spawn.h>
+#define fork() (-1)
+#define vfork() (-1)
+#define system(cmd) ((void)(cmd), -1)
+#define posix_spawn(p, path, fa, attr, argv, envp) (-1)
+#define posix_spawnp(p, file, fa, attr, argv, envp) (-1)
+#endif
+#endif
+#endif
+EOF
+
   # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
   python3 - "${WORK_DIR}/macos-native.txt" "../qemu-${QEMU_VER}" <<'PYEOF'
-import sys
+import re, sys
 native_file, qdir = sys.argv[1], sys.argv[2]
 
 cfg_path = f"{qdir}/configure"
 cfg = open(cfg_path).read()
 if native_file not in cfg:
-    cfg = cfg.replace('"$meson" setup', f'"$meson" setup --native-file="{native_file}"')
-    cfg = cfg.replace('${meson} setup', f'${{meson}} setup --native-file="{native_file}"')
+    cfg = re.sub(
+        r'(["\']?\$\{?meson\}?["\']?\s+setup\b)',
+        rf'\1 --native-file="{native_file}"',
+        cfg,
+    )
     open(cfg_path, "w").write(cfg)
 
 tmeson_path = f"{qdir}/target/meson.build"
@@ -173,10 +208,10 @@ PYEOF
 
   "../qemu-${QEMU_VER}/configure" \
     --cross-prefix="" \
-    --host-cc="${MAC_CC}" \
+    --host-cc="${WORK_DIR}/bin/mac-clang" \
     --cc="${CC}" \
     --cxx="${CXX}" \
-    --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -Wno-error" \
+    --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -include ${WORK_DIR}/ios_compat.h -Wno-error" \
     --extra-ldflags="${COMMON_FLAGS} -L${PREFIX}/lib" \
     --target-list=aarch64-softmmu,x86_64-softmmu \
     --enable-tcg \
@@ -215,21 +250,36 @@ inputs = [tok for tok in parts if (tok.endswith(".o") or tok.endswith(".a") or t
 link_args = []
 la_m = re.search(r"^\s*LINK_ARGS\s*=\s*(.+)$", block, re.M)
 if la_m:
-    for tok in shlex.split(la_m.group(1)):
+    toks = shlex.split(la_m.group(1))
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
         if tok in ("-pie", "-Wl,-pie") or tok.startswith("-Wl,-exported_symbols"):
+            i += 1
+            continue
+        if tok in ("-framework", "-weak_framework") and i + 1 < len(toks):
+            link_args.extend([tok, toks[i + 1]])
+            i += 2
             continue
         if tok.startswith("-") or tok.endswith(".a") or tok.endswith(".tbd"):
             link_args.append(tok)
+        i += 1
 
+out_dylib = f"{out_dir}/libqemu-{arch}.dylib"
 cmd = (
     [cc] + cflags.split()
-    + ["-dynamiclib", "-install_name", f"@rpath/libqemu-{arch}.dylib", "-o", f"{out_dir}/libqemu-{arch}.dylib"]
+    + ["-dynamiclib", "-install_name", f"@rpath/libqemu-{arch}.dylib", "-o", out_dylib]
     + inputs
     + link_args
-    + [f"-L{prefix}/lib", "-lglib-2.0", "-lgobject-2.0", "-lpixman-1", "-lslirp", "-lffi", "-lpcre2-8", "-lintl", "-lz", "-liconv", "-lresolv", "-lm", "-framework", "Foundation", "-framework", "CoreFoundation"]
+    + [f"-L{prefix}/lib", "-lglib-2.0", "-lgobject-2.0", "-lpixman-1", "-lslirp", "-lffi", "-lpcre2-8", "-lz", "-liconv", "-lresolv", "-lm", "-framework", "Foundation", "-framework", "CoreFoundation"]
 )
 print("Linking", f"libqemu-{arch}.dylib", "inputs=", len(inputs))
 subprocess.check_call(cmd)
+
+exports = subprocess.check_output(["nm", "-gU", out_dylib], text=True)
+for sym in ("_qemu_init", "_qemu_main_loop", "_qemu_cleanup"):
+    if sym not in exports:
+        raise RuntimeError(f"Missing exported symbol {sym} in {out_dylib}")
 PYEOF
   done
 fi
