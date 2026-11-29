@@ -13,6 +13,10 @@ OUT_DIR="${ROOT_DIR}/Build/Frameworks"
 
 mkdir -p "$WORK_DIR" "$PREFIX" "$OUT_DIR"
 
+fetch() {
+  curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors "$1" -o "$2"
+}
+
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 CC="$(xcrun --sdk iphoneos -f clang)"
 CXX="$(xcrun --sdk iphoneos -f clang++)"
@@ -29,7 +33,7 @@ if [ "${MODE}" != "--qemu-only" ] && [ ! -f "${PREFIX}/.deps-done" ]; then
   cd "$WORK_DIR"
 
   # 1. pixman
-  curl -fsSL "https://cairographics.org/releases/pixman-0.43.4.tar.gz" -o pixman.tar.gz
+  fetch "https://cairographics.org/releases/pixman-0.43.4.tar.gz" pixman.tar.gz
   tar -xf pixman.tar.gz
   cat > ios-cross.txt <<EOF
 [binaries]
@@ -67,7 +71,7 @@ EOF
   ninja -C pixman-build install
 
   # 2. libpcre2
-  curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz" -o pcre2.tar.gz
+  fetch "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.44/pcre2-10.44.tar.gz" pcre2.tar.gz
   tar -xf pcre2.tar.gz
   meson setup pcre2-build pcre2-10.44 \
     --cross-file ios-cross.txt \
@@ -79,7 +83,7 @@ EOF
     )
 
   # 3. libffi (>= 3.4.8 fixes Xcode 16 aarch64 sysv.S CFI error)
-  curl -fsSL "https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz" -o libffi.tar.gz
+  fetch "https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz" libffi.tar.gz
   tar -xf libffi.tar.gz
   (
     cd libffi-3.4.8
@@ -88,7 +92,7 @@ EOF
   )
 
   # 4. glib (patch gnulib frexp/frexpl cross-compile check for iOS)
-  curl -fsSL "https://download.gnome.org/sources/glib/2.82/glib-2.82.2.tar.xz" -o glib.tar.xz
+  fetch "https://download.gnome.org/sources/glib/2.82/glib-2.82.2.tar.xz" glib.tar.xz
   tar -xf glib.tar.xz
   python3 -c "
 p = 'glib-2.82.2/glib/gnulib/meson.build'
@@ -106,7 +110,7 @@ open(p, 'w').write(s)
   ninja -C glib-build install
 
   # 5. libslirp
-  curl -fsSL "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.8.0/libslirp-v4.8.0.tar.gz" -o libslirp.tar.gz
+  fetch "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.8.0/libslirp-v4.8.0.tar.gz" libslirp.tar.gz
   tar -xf libslirp.tar.gz
   meson setup slirp-build libslirp-v4.8.0 \
     --cross-file ios-cross.txt \
@@ -121,7 +125,7 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
   echo "=== Building QEMU ${QEMU_VER} iOS shared libraries ==="
   cd "$WORK_DIR"
   if [ ! -d "qemu-${QEMU_VER}" ]; then
-    curl -fsSL "https://download.qemu.org/qemu-${QEMU_VER}.tar.xz" -o "qemu-${QEMU_VER}.tar.xz"
+    fetch "https://download.qemu.org/qemu-${QEMU_VER}.tar.xz" "qemu-${QEMU_VER}.tar.xz"
     tar -xf "qemu-${QEMU_VER}.tar.xz"
   fi
 
