@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,12 +70,19 @@ int qb_run_qemu(const char *dylib_name, int argc, char *const argv[], int log_fd
         return -ENOSYS;
     }
 
+    signal(SIGPIPE, SIG_IGN);
+
     int saved_stderr = -1;
+    int saved_stdout = -1;
     if (log_fd >= 0) {
         fflush(stderr);
+        fflush(stdout);
         saved_stderr = dup(STDERR_FILENO);
+        saved_stdout = dup(STDOUT_FILENO);
         dup2(log_fd, STDERR_FILENO);
+        dup2(log_fd, STDOUT_FILENO);
         setvbuf(stderr, NULL, _IONBF, 0);
+        setvbuf(stdout, NULL, _IONBF, 0);
     }
 
     q_init(argc, (char **)argv);
@@ -85,6 +93,11 @@ int qb_run_qemu(const char *dylib_name, int argc, char *const argv[], int log_fd
         fflush(stderr);
         dup2(saved_stderr, STDERR_FILENO);
         close(saved_stderr);
+    }
+    if (saved_stdout >= 0) {
+        fflush(stdout);
+        dup2(saved_stdout, STDOUT_FILENO);
+        close(saved_stdout);
     }
 
     dlclose(handle);

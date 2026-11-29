@@ -99,6 +99,8 @@ final class VMManager: ObservableObject {
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private var bootTimer: Timer?
     private var bootMaxCap: Double = 0.62
+    private var bootElapsedSeconds: Int = 0
+    private var bootBaseStageText: String = ""
     private var serialLineBuffer: String = ""
     private let ioQueue = DispatchQueue(label: "com.ninh.ubuntupocket.serial", qos: .userInteractive)
     private let vmQueue = DispatchQueue(label: "com.ninh.ubuntupocket.qemu", qos: .userInitiated)
@@ -126,10 +128,10 @@ final class VMManager: ObservableObject {
         self.language = AppLanguage(rawValue: savedLang ?? "") ?? .system
 
         let savedMem = UserDefaults.standard.integer(forKey: "memoryMB")
-        self.memoryMB = savedMem >= 512 ? savedMem : 1024
+        self.memoryMB = savedMem >= 512 ? savedMem : 512
 
         let savedCores = UserDefaults.standard.integer(forKey: "cpuCores")
-        self.cpuCores = (1...4).contains(savedCores) ? savedCores : 2
+        self.cpuCores = (1...4).contains(savedCores) ? savedCores : 1
 
         let savedTheme = UserDefaults.standard.string(forKey: "terminalTheme")
         self.terminalTheme = TerminalTheme(rawValue: savedTheme ?? "") ?? .ubuntuAubergine
@@ -320,13 +322,23 @@ final class VMManager: ObservableObject {
         stopBootTimer()
     }
 
+    private func setBootStage(_ text: String) {
+        bootBaseStageText = text
+        bootStageText = bootElapsedSeconds >= 5 ? "\(text) (\(bootElapsedSeconds)s)" : text
+    }
+
     private func startBootTimer() {
         stopBootTimer()
+        bootElapsedSeconds = 0
         bootTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self, self.isRunning, !self.bootCompleted else { return }
+            self.bootElapsedSeconds += 1
             if self.bootProgress < self.bootMaxCap {
                 let step = (self.bootMaxCap - self.bootProgress) * 0.08
                 self.bootProgress = min(self.bootMaxCap, self.bootProgress + max(step, 0.005))
+            }
+            if self.bootElapsedSeconds >= 5 && !self.bootBaseStageText.isEmpty {
+                self.bootStageText = "\(self.bootBaseStageText) (\(self.bootElapsedSeconds)s)"
             }
         }
     }
@@ -337,7 +349,8 @@ final class VMManager: ObservableObject {
     }
 
     private func observeBootOutput(_ bytes: [UInt8]) {
-        guard !bootCompleted, let chunk = String(bytes: bytes, encoding: .utf8) else { return }
+        guard !bootCompleted else { return }
+        let chunk = String(decoding: bytes, as: UTF8.self)
         serialLineBuffer += chunk
         if serialLineBuffer.count > 4096 {
             serialLineBuffer = String(serialLineBuffer.suffix(2048))
@@ -353,7 +366,7 @@ final class VMManager: ObservableObject {
         if lower.contains("ubuntu 24.04") || lower.contains("shared ios folder") || lower.contains("root@ubuntu-pocket") {
             bootCompleted = true
             bootProgress = 1.0
-            bootStageText = l10n.stageReady
+            setBootStage(l10n.stageReady)
             stopBootTimer()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 self?.showBootOverlay = false
@@ -361,15 +374,19 @@ final class VMManager: ObservableObject {
         } else if lower.contains("pocket-init") || lower.contains("run /sbin/init") || lower.contains("switch_root") {
             bootMaxCap = 0.96
             if bootProgress < 0.85 { bootProgress = 0.85 }
-            bootStageText = l10n.stageShell
+            setBootStage(l10n.stageShell)
         } else if lower.contains("vfs: mounted root") || lower.contains("ext4-fs") || lower.contains("virtio_blk") {
             bootMaxCap = 0.84
             if bootProgress < 0.70 { bootProgress = 0.70 }
-            bootStageText = l10n.stageRootfs
+            setBootStage(l10n.stageRootfs)
         } else if lower.contains("linux version") || lower.contains("booting linux") || lower.contains("earlycon") {
-            bootMaxCap = 0.68
-            if bootProgress < 0.50 { bootProgress = 0.50 }
-            bootStageText = l10n.stageKernel
+            bootMaxCap = 0.72
+            if bootProgress < 0.55 { bootProgress = 0.55 }
+            setBootStage(l10n.stageKernel)
+        } else if lower.contains("decompressing linux") || lower.contains("booting the kernel") {
+            bootMaxCap = 0.66
+            if bootProgress < 0.45 { bootProgress = 0.45 }
+            setBootStage(l10n.stageKernel)
         }
     }
 
@@ -381,9 +398,10 @@ final class VMManager: ObservableObject {
         bootCompleted = false
         bootLogTail = ""
         serialLineBuffer = ""
+        bootElapsedSeconds = 0
         bootProgress = 0.05
         bootMaxCap = 0.62
-        bootStageText = l10n.stageStartingVM
+        setBootStage(l10n.stageStartingVM)
         showBootOverlay = true
 
         ensureImagesReady(for: arch) { [weak self] ok in
@@ -401,19 +419,37 @@ final class VMManager: ObservableObject {
     private func makeReadSource(fd: Int32) -> DispatchSourceRead {
         let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
         src.setEventHandler { [weak self] in
-            guard let self = self else { return }
             var buf = [UInt8](repeating: 0, count: 4096)
-            let n = read(fd, &buf, buf.count)
-            if n > 0 {
-                let slice = Array(buf[0..<n])
-                DispatchQueue.main.async {
-                    self.observeBootOutput(slice)
-                    self.onSerialOutput?(slice)
+            var collected: [UInt8] = []
+            var hitEOF = false
+            while true {
+                let n = read(fd, &buf, buf.count)
+                if n > 0 {
+                    collected.append(contentsOf: buf[0..<n])
+                    if collected.count >= 16384 { break }
+                } else if n == 0 {
+                    hitEOF = true
+                    break
+                } else {
+                    if errno == EINTR { continue }
+                    if errno != EAGAIN && errno != EWOULDBLOCK { hitEOF = true }
+                    break
                 }
+            }
+            if !collected.isEmpty, let self = self {
+                DispatchQueue.main.async {
+                    self.observeBootOutput(collected)
+                    self.onSerialOutput?(collected)
+                }
+            }
+            if hitEOF {
+                src.cancel()
             }
         }
         src.setCancelHandler {
             close(fd)
+            src.setEventHandler(handler: nil)
+            src.setCancelHandler(handler: nil)
         }
         src.resume()
         return src
@@ -446,18 +482,19 @@ final class VMManager: ObservableObject {
 
         isRunning = true
         statusMessage = l10n.running(arch.shortLabel, tci: useTCI)
-        bootStageText = l10n.stageKernel
+        setBootStage(l10n.stageKernel)
         if bootProgress < 0.38 { bootProgress = 0.38 }
         startBootTimer()
         emitConsole(l10n.bootingBanner(arch.shortLabel, tci: useTCI))
         beginBgTask()
 
         vmQueue.async { [weak self] in
-            var cArgs = args.map { strdup($0) }
-            defer { cArgs.forEach { free($0) } }
+            var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+            cArgs.append(nil)
+            defer { cArgs.forEach { if let p = $0 { free(p) } } }
 
             var errBuf = [CChar](repeating: 0, count: 512)
-            let rc = qb_run_qemu(dylib, Int32(cArgs.count), &cArgs, logWriteFD, &errBuf, Int32(errBuf.count))
+            let rc = qb_run_qemu(dylib, Int32(args.count), &cArgs, logWriteFD, &errBuf, Int32(errBuf.count))
             close(qemuFD)
             if logWriteFD >= 0 { close(logWriteFD) }
 
@@ -518,20 +555,28 @@ final class VMManager: ObservableObject {
             args += ["-M", "virt", "-cpu", "cortex-a72"]
             args += ["-append", "console=ttyAMA0 root=/dev/vda rw earlycon=pl011,0x09000000"]
         case .x86_64:
-            args += ["-M", "q35", "-cpu", "qemu64"]
-            args += ["-append", "earlyprintk=serial,ttyS0,115200 console=ttyS0 root=/dev/vda rw"]
+            args += ["-M", "pc", "-cpu", "qemu64"]
+            if let biosDir = bundledBiosDir {
+                let qboot = biosDir.appendingPathComponent("qboot.rom")
+                if FileManager.default.fileExists(atPath: qboot.path) {
+                    args += ["-bios", qboot.path]
+                }
+            }
+            args += ["-append", "earlyprintk=serial,ttyS0,115200 console=ttyS0 root=/dev/vda rw nokaslr"]
         }
 
-        let tcg = (!useTCI && jitEnabled) ? "tcg,thread=multi" : "tcg,thread=single"
+        let singleThreadTCG = useTCI || !jitEnabled
+        let tcg = singleThreadTCG ? "tcg,thread=single" : "tcg,thread=multi"
+        let effectiveCores = singleThreadTCG ? 1 : cpuCores
         args += ["-accel", tcg]
-        args += ["-smp", "\(cpuCores)", "-m", "\(memoryMB)"]
+        args += ["-smp", "\(effectiveCores)", "-m", "\(memoryMB)"]
         args += ["-nographic", "-nodefaults"]
         args += ["-kernel", kernel]
         if hasInitrd {
             args += ["-initrd", initrd]
         }
         args += ["-drive", "if=virtio,file=\(disk),format=raw,cache=writeback"]
-        args += ["-netdev", "user,id=net0,hostfwd=tcp::2222-:22", "-device", "virtio-net-pci,netdev=net0"]
+        args += ["-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22", "-device", "virtio-net-pci,netdev=net0"]
         args += ["-fsdev", "local,id=fs0,path=\(sharedDir.path),security_model=none",
                  "-device", "virtio-9p-pci,fsdev=fs0,mount_tag=ios_shared"]
         args += ["-chardev", "socket,id=term0,fd=\(serialFD)", "-serial", "chardev:term0"]
