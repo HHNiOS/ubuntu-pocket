@@ -7,8 +7,22 @@ set -euo pipefail
 OUT_DIR="${1:-$(pwd)/dist/images}"
 mkdir -p "$OUT_DIR"
 
-UBUNTU_BASE_VER="24.04.1"
+UBUNTU_BASE_VER="24.04"
 BASE_URL="https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release"
+
+setup_arm64_apt() {
+  if [ ! -f /etc/apt/sources.list.d/arm64-ports.list ]; then
+    sudo dpkg --add-architecture arm64
+    sudo tee /etc/apt/sources.list.d/arm64-ports.list >/dev/null <<'EOF'
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble main universe
+deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports noble-updates main universe
+EOF
+    if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+      sudo sed -i 's/^Architectures:.*/Architectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources || true
+    fi
+    sudo apt-get update -o Acquire::Languages=none || true
+  fi
+}
 
 build_arch() {
   local ARCH="$1"       # arm64 | x86_64
@@ -21,7 +35,13 @@ build_arch() {
   rm -rf "$WORK"
   mkdir -p "$ROOT"
 
-  local TARBALL="ubuntu-base-${UBUNTU_BASE_VER}-base-${DEB_ARCH}.tar.gz"
+  local TARBALL
+  TARBALL=$(curl -fsSL "${BASE_URL}/" | grep -oE "ubuntu-base-24\.04(\.[0-9]+)?-base-${DEB_ARCH}\.tar\.gz" | sort -V | tail -n1)
+  if [ -z "$TARBALL" ]; then
+    echo "Failed to resolve latest ubuntu-base tarball for ${DEB_ARCH}" >&2
+    exit 1
+  fi
+  echo "Downloading ${TARBALL}..."
   curl -fsSL "${BASE_URL}/${TARBALL}" -o "$WORK/${TARBALL}"
   sudo tar -xzf "$WORK/${TARBALL}" -C "$ROOT"
 
@@ -54,15 +74,26 @@ EOF
   truncate -s "${IMG_SIZE_MB}M" "$IMG"
   sudo mke2fs -t ext4 -d "$ROOT" -F "$IMG"
 
-  # Fetch matching Ubuntu generic/virtual kernel + initrd
+  # Fetch matching Ubuntu generic/virtual kernel + modules
   local K_TMP="$WORK/kernel"
-  mkdir -p "$K_TMP"
+  mkdir -p "$K_TMP/extracted"
   (
     cd "$K_TMP"
     if [ "$DEB_ARCH" = "arm64" ]; then
-      apt-get download -o APT::Architecture=arm64 linux-image-virtual:arm64 || true
+      setup_arm64_apt
+      apt-get download linux-image-virtual:arm64 || true
+      local KPKG
+      KPKG=$(apt-cache depends linux-image-virtual:arm64 2>/dev/null | awk '/Depends: linux-image-[0-9]/{print $2; exit}')
+      if [ -n "$KPKG" ]; then
+        apt-get download "${KPKG}:arm64" || true
+      fi
     else
       apt-get download linux-image-virtual || true
+      local KPKG
+      KPKG=$(apt-cache depends linux-image-virtual 2>/dev/null | awk '/Depends: linux-image-[0-9]/{print $2; exit}')
+      if [ -n "$KPKG" ]; then
+        apt-get download "${KPKG}" || true
+      fi
     fi
     for deb in *.deb; do
       [ -f "$deb" ] && dpkg-deb -x "$deb" "$K_TMP/extracted"
