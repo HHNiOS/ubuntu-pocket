@@ -180,8 +180,8 @@ EOF
 #include <stdlib.h>
 #include <spawn.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <string.h>
-#include <sys/mount.h>
 #define fork() (-1)
 #define vfork() (-1)
 #define posix_spawn(p, path, fa, attr, argv, envp) (-1)
@@ -189,7 +189,7 @@ EOF
 #define pthread_jit_write_protect_np(enabled) ((void)(enabled))
 static inline char *qemu_ios_strchrnul(const char *s, int c) {
     char *p = strchr(s, c);
-    return p ? p : (char *)(s + strlen(s));
+    return p ? p : (char *)(uintptr_t)(s + strlen(s));
 }
 #define strchrnul qemu_ios_strchrnul
 #endif
@@ -197,7 +197,7 @@ static inline char *qemu_ios_strchrnul(const char *s, int c) {
 #endif
 EOF
 
-  # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
+  # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, skip unused hexagon target, and add <sys/mount.h> to block/file-posix.c
   python3 - "${WORK_DIR}/macos-native.txt" "../qemu-${QEMU_VER}" <<'PYEOF'
 import re, sys
 native_file, qdir = sys.argv[1], sys.argv[2]
@@ -216,6 +216,12 @@ tmeson_path = f"{qdir}/target/meson.build"
 tm = open(tmeson_path).read()
 tm = tm.replace("subdir('hexagon')", "# skipped hexagon")
 open(tmeson_path, "w").write(tm)
+
+fposix_path = f"{qdir}/block/file-posix.c"
+fp = open(fposix_path).read()
+if "<sys/mount.h>" not in fp:
+    fp = fp.replace('#include "qemu/osdep.h"', '#include "qemu/osdep.h"\n#include <sys/mount.h>', 1)
+    open(fposix_path, "w").write(fp)
 PYEOF
 
   "../qemu-${QEMU_VER}/configure" \
@@ -266,10 +272,19 @@ if la_m:
     i = 0
     while i < len(toks):
         tok = toks[i]
-        if tok in ("-pie", "-Wl,-pie") or tok.startswith("-Wl,-exported_symbols"):
+        if tok in ("-pie", "-Wl,-pie"):
             i += 1
             continue
-        if tok in ("-framework", "-weak_framework") and i + 1 < len(toks):
+        if tok.startswith("-Wl,-exported_symbols"):
+            if "," not in tok.removeprefix("-Wl,") and i + 1 < len(toks):
+                i += 2
+            else:
+                i += 1
+            continue
+        if tok in ("-include", "-o") and i + 1 < len(toks):
+            i += 2
+            continue
+        if tok in ("-framework", "-weak_framework", "-arch", "-isysroot", "-L", "-l") and i + 1 < len(toks):
             link_args.extend([tok, toks[i + 1]])
             i += 2
             continue
@@ -280,7 +295,12 @@ if la_m:
 out_dylib = f"{out_dir}/libqemu-{arch}.dylib"
 cmd = (
     [cc] + cflags.split()
-    + ["-dynamiclib", "-install_name", f"@rpath/libqemu-{arch}.dylib", "-o", out_dylib]
+    + [
+        "-dynamiclib",
+        "-install_name", f"@rpath/libqemu-{arch}.dylib",
+        "-Wl,-u,_qemu_init", "-Wl,-u,_qemu_main_loop", "-Wl,-u,_qemu_cleanup",
+        "-o", out_dylib,
+    ]
     + inputs
     + link_args
     + [f"-L{prefix}/lib", "-lglib-2.0", "-lgobject-2.0", "-lpixman-1", "-lslirp", "-lffi", "-lpcre2-8", "-lz", "-liconv", "-lresolv", "-lm", "-framework", "Foundation", "-framework", "CoreFoundation"]
