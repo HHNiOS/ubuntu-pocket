@@ -36,6 +36,7 @@ jobs:
       - name: Install build tools
         run: |
           brew install xcodegen meson ninja pkg-config cmake
+          python3 -m pip install --break-system-packages distlib
 
       - name: Cache QEMU iOS libraries
         id: cache-qemu

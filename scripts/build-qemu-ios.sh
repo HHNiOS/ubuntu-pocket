@@ -149,14 +149,37 @@ if [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib" ] || [ ! -f "${OUT_DIR}/libqemu-x86
   ninja -j"$(sysctl -n hw.ncpu)" qemu-system-aarch64 qemu-system-x86_64
 
   for ARCH in aarch64 x86_64; do
-    # Link target as iOS dylib exporting qemu_init / qemu_main_loop / qemu_cleanup
-    ${CC} ${COMMON_FLAGS} -dynamiclib \
-      -install_name "@rpath/libqemu-${ARCH}.dylib" \
-      -Wl,-all_load \
-      -o "${OUT_DIR}/libqemu-${ARCH}.dylib" \
-      "libqemu-system-${ARCH}.a" \
-      -L"${PREFIX}/lib" -lglib-2.0 -lgobject-2.0 -lpixman-1 -lslirp -lffi -lpcre2-8 -liconv -framework Foundation -framework CoreFoundation || \
-      cp "qemu-system-${ARCH}" "${OUT_DIR}/libqemu-${ARCH}.dylib"
+    # Link target as real iOS MH_DYLIB exporting qemu_init / qemu_main_loop / qemu_cleanup
+    python3 - "${ARCH}" "${CC}" "${COMMON_FLAGS}" "${PREFIX}" "${OUT_DIR}" <<'PYEOF'
+import json, subprocess, sys
+arch, cc, cflags, prefix, out_dir = sys.argv[1:6]
+targets = json.load(open("meson-info/intro-targets.json"))
+t = next(x for x in targets if x["name"] == f"qemu-system-{arch}")
+inputs = []
+for src in t["target_sources"]:
+    for f in src.get("sources", []):
+        if f.endswith(".o") and "system_main.c.o" not in f:
+            inputs.append(f)
+# Fallback to build.ninja link line if target_sources doesn't list .o directly
+if not inputs:
+    import re
+    ninja = open("build.ninja").read()
+    m = re.search(rf"build qemu-system-{arch}:[^\n]*\n(?:  [^\n]+\n)*", ninja)
+    if m:
+        for tok in m.group(0).split():
+            if (tok.endswith(".o") or tok.endswith(".a") or tok.endswith(".fa")) and "system_main" not in tok:
+                inputs.append(tok)
+cmd = (
+    [cc] + cflags.split()
+    + ["-dynamiclib", "-install_name", f"@rpath/libqemu-{arch}.dylib", "-o", f"{out_dir}/libqemu-{arch}.dylib"]
+    + inputs
+    + [f"-L{prefix}/lib", "-lglib-2.0", "-lgobject-2.0", "-lgmodule-2.0", "-lgio-2.0",
+       "-lpixman-1", "-lslirp", "-lffi", "-lpcre2-8", "-lintl", "-lz", "-liconv", "-lresolv",
+       "-framework", "Foundation", "-framework", "CoreFoundation"]
+)
+print("Linking", f"libqemu-{arch}.dylib", "with", len(inputs), "inputs")
+subprocess.check_call(cmd)
+PYEOF
   done
 fi
 
