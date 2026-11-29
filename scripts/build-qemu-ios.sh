@@ -49,6 +49,13 @@ system = 'darwin'
 cpu_family = 'aarch64'
 cpu = 'arm64'
 endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
+growing_stack = false
+have_c99_vsnprintf = true
+have_c99_snprintf = true
+have_unix98_printf = true
 EOF
 
   meson setup pixman-build pixman-0.43.4 \
@@ -79,9 +86,17 @@ EOF
     make -j"$(sysctl -n hw.ncpu)" install
   )
 
-  # 4. glib
+  # 4. glib (patch gnulib frexp/frexpl cross-compile check for iOS)
   curl -fsSL "https://download.gnome.org/sources/glib/2.82/glib-2.82.2.tar.xz" -o glib.tar.xz
   tar -xf glib.tar.xz
+  python3 -c "
+p = 'glib-2.82.2/glib/gnulib/meson.build'
+s = open(p).read()
+s = s.replace(\"error('frexpl() is missing or broken beyond repair, and we have nothing to replace it with')\", \"gl_cv_func_frexpl_works = true\")
+s = s.replace(\"error('frexp() is missing or broken beyond repair, and we have nothing to replace it with')\", \"gl_cv_func_frexp_works = true\")
+open(p, 'w').write(s)
+"
+  rm -rf glib-build
   meson setup glib-build glib-2.82.2 \
     --cross-file ios-cross.txt \
     --prefix="${PREFIX}" \
