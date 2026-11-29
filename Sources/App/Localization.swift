@@ -121,4 +121,13 @@ struct L10n {
         vi ? "Chế độ Không JIT (TCI) lần đầu boot có thể mất 30–120 giây."
            : "No-JIT (TCI) mode may take 30–120s on boot."
     }
+
+    var terminalSection: String { vi ? "Giao diện Terminal" : "Terminal Appearance" }
+    var terminalTheme: String { vi ? "Bảng màu" : "Color Theme" }
+    var terminalFont: String { vi ? "Phông chữ" : "Font Family" }
+    func terminalFontSize(_ size: Int) -> String {
+        vi ? "Cỡ chữ: \(size) pt" : "Font Size: \(size) pt"
+    }
+    var previewTitle: String { vi ? "Xem trước Terminal" : "Terminal Preview" }
+    var settingsA11y: String { vi ? "Mở cài đặt" : "Open settings" }
 }

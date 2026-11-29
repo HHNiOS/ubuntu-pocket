@@ -13,26 +13,56 @@ struct TerminalContainer: UIViewControllerRepresentable {
         vm.onSerialOutput = { [weak vc] bytes in
             vc?.feed(bytes)
         }
+        vc.applyStyle(theme: vm.terminalTheme, fontStyle: vm.terminalFont, fontSize: CGFloat(vm.terminalFontSize))
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: TerminalHostController, context: Context) {}
+    func updateUIViewController(_ uiViewController: TerminalHostController, context: Context) {
+        uiViewController.applyStyle(
+            theme: vm.terminalTheme,
+            fontStyle: vm.terminalFont,
+            fontSize: CGFloat(vm.terminalFontSize)
+        )
+    }
 }
 
 final class TerminalHostController: UIViewController, TerminalViewDelegate {
     private var terminalView: TerminalView!
+    private var currentTheme: TerminalTheme?
+    private var currentFont: TerminalFontStyle?
+    private var currentFontSize: CGFloat = 0
     var onSend: ((ArraySlice<UInt8>) -> Void)?
+
+    private let accessoryKeys: [(label: String, bytes: [UInt8])] = [
+        ("Esc", [0x1b]),
+        ("Tab", [0x09]),
+        ("Ctrl+C", [0x03]),
+        ("Ctrl+D", [0x04]),
+        ("Ctrl+Z", [0x1a]),
+        ("↑", [0x1b, 0x5b, 0x41]),
+        ("↓", [0x1b, 0x5b, 0x42]),
+        ("←", [0x1b, 0x5b, 0x44]),
+        ("→", [0x1b, 0x5b, 0x43]),
+        ("|", [0x7c]),
+        ("~", [0x7e]),
+        ("/", [0x2f]),
+        ("-", [0x2d])
+    ]
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1.0)
+        let theme = currentTheme ?? .ubuntuAubergine
+        let fontStyle = currentFont ?? .sfMono
+        let fontSize = currentFontSize > 0 ? currentFontSize : 13
+
+        view.backgroundColor = theme.backgroundColor
 
         terminalView = TerminalView(frame: view.bounds)
         terminalView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         terminalView.terminalDelegate = self
-        terminalView.nativeForegroundColor = UIColor(red: 0.88, green: 0.90, blue: 0.96, alpha: 1.0)
-        terminalView.nativeBackgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.10, alpha: 1.0)
-        terminalView.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        terminalView.nativeForegroundColor = theme.foregroundColor
+        terminalView.nativeBackgroundColor = theme.backgroundColor
+        terminalView.font = fontStyle.uiFont(size: fontSize)
         terminalView.inputAccessoryView = buildAccessoryBar()
 
         view.addSubview(terminalView)
@@ -43,51 +73,56 @@ final class TerminalHostController: UIViewController, TerminalViewDelegate {
         _ = terminalView.becomeFirstResponder()
     }
 
+    func applyStyle(theme: TerminalTheme, fontStyle: TerminalFontStyle, fontSize: CGFloat) {
+        let themeChanged = currentTheme != theme
+        let fontChanged = currentFont != fontStyle || currentFontSize != fontSize
+        currentTheme = theme
+        currentFont = fontStyle
+        currentFontSize = fontSize
+
+        guard isViewLoaded, terminalView != nil else { return }
+        if themeChanged {
+            view.backgroundColor = theme.backgroundColor
+            terminalView.nativeForegroundColor = theme.foregroundColor
+            terminalView.nativeBackgroundColor = theme.backgroundColor
+        }
+        if fontChanged {
+            terminalView.font = fontStyle.uiFont(size: fontSize)
+        }
+    }
+
     func feed(_ bytes: [UInt8]) {
         terminalView.feed(byteArray: bytes[...])
     }
 
     private func buildAccessoryBar() -> UIView {
-        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 38))
+        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 44))
         bar.barStyle = .black
-        bar.isTranslucent = true
-
-        let keys: [(String, [UInt8])] = [
-            ("Esc", [0x1b]),
-            ("Tab", [0x09]),
-            ("Ctrl+C", [0x03]),
-            ("Ctrl+D", [0x04]),
-            ("Ctrl+Z", [0x1a]),
-            ("↑", [0x1b, 0x5b, 0x41]),
-            ("↓", [0x1b, 0x5b, 0x42]),
-            ("←", [0x1b, 0x5b, 0x44]),
-            ("→", [0x1b, 0x5b, 0x43]),
-            ("|", [0x7c]),
-            ("~", [0x7e])
-        ]
+        bar.isTranslucent = false
+        bar.barTintColor = UbuntuPalette.uiYaruBar
+        bar.tintColor = UbuntuPalette.uiTextPrimary
 
         var items: [UIBarButtonItem] = []
-        for (idx, item) in keys.enumerated() {
-            let btn = UIBarButtonItem(title: item.0, style: .plain, target: self, action: #selector(keyTapped(_:)))
+        for (idx, item) in accessoryKeys.enumerated() {
+            let btn = UIBarButtonItem(title: item.label, style: .plain, target: self, action: #selector(keyTapped(_:)))
             btn.tag = idx
+            btn.setTitleTextAttributes([
+                .font: UIFont.monospacedSystemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: UbuntuPalette.uiTextPrimary
+            ], for: .normal)
             items.append(btn)
         }
         items.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil))
-        items.append(UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(dismissKeyboard)))
+        let doneBtn = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(dismissKeyboard))
+        doneBtn.tintColor = UbuntuPalette.uiOrange
+        items.append(doneBtn)
         bar.items = items
-        bar.accessibilityElements = keys.map { $0.1 }
         return bar
     }
 
     @objc private func keyTapped(_ sender: UIBarButtonItem) {
-        let sequences: [[UInt8]] = [
-            [0x1b], [0x09], [0x03], [0x04], [0x1a],
-            [0x1b, 0x5b, 0x41], [0x1b, 0x5b, 0x42],
-            [0x1b, 0x5b, 0x44], [0x1b, 0x5b, 0x43],
-            [0x7c], [0x7e]
-        ]
-        guard sender.tag >= 0, sender.tag < sequences.count else { return }
-        onSend?(sequences[sender.tag][...])
+        guard sender.tag >= 0, sender.tag < accessoryKeys.count else { return }
+        onSend?(accessoryKeys[sender.tag].bytes[...])
     }
 
     @objc private func dismissKeyboard() {

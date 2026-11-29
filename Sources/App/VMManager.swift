@@ -71,6 +71,15 @@ final class VMManager: ObservableObject {
     @Published var cpuCores: Int {
         didSet { UserDefaults.standard.set(cpuCores, forKey: "cpuCores") }
     }
+    @Published var terminalTheme: TerminalTheme {
+        didSet { UserDefaults.standard.set(terminalTheme.rawValue, forKey: "terminalTheme") }
+    }
+    @Published var terminalFont: TerminalFontStyle {
+        didSet { UserDefaults.standard.set(terminalFont.rawValue, forKey: "terminalFont") }
+    }
+    @Published var terminalFontSize: Int {
+        didSet { UserDefaults.standard.set(terminalFontSize, forKey: "terminalFontSize") }
+    }
     @Published var isRunning: Bool = false
     @Published var isPreparingImages: Bool = false
     @Published var jitEnabled: Bool = false
@@ -121,6 +130,15 @@ final class VMManager: ObservableObject {
 
         let savedCores = UserDefaults.standard.integer(forKey: "cpuCores")
         self.cpuCores = (1...4).contains(savedCores) ? savedCores : 2
+
+        let savedTheme = UserDefaults.standard.string(forKey: "terminalTheme")
+        self.terminalTheme = TerminalTheme(rawValue: savedTheme ?? "") ?? .ubuntuAubergine
+
+        let savedFont = UserDefaults.standard.string(forKey: "terminalFont")
+        self.terminalFont = TerminalFontStyle(rawValue: savedFont ?? "") ?? .sfMono
+
+        let savedFontSize = UserDefaults.standard.integer(forKey: "terminalFontSize")
+        self.terminalFontSize = (10...20).contains(savedFontSize) ? savedFontSize : 13
 
         refreshStatus()
     }
