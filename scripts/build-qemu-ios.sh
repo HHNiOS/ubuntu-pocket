@@ -127,10 +127,13 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
 
   rm -rf qemu-build && mkdir -p qemu-build
   cd qemu-build
+  MAC_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+  MAC_CC="$(xcrun --sdk macosx -f clang)"
+  MAC_CXX="$(xcrun --sdk macosx -f clang++)"
   cat > "${WORK_DIR}/macos-native.txt" <<EOF
 [binaries]
-c = '$(xcrun --sdk macosx -f clang)'
-cpp = '$(xcrun --sdk macosx -f clang++)'
+c = ['${MAC_CC}', '-isysroot', '${MAC_SDK}']
+cpp = ['${MAC_CXX}', '-isysroot', '${MAC_SDK}']
 ar = '$(xcrun --sdk macosx -f ar)'
 strip = '$(xcrun --sdk macosx -f strip)'
 EOF
