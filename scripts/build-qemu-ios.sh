@@ -127,9 +127,11 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
 
   rm -rf qemu-build && mkdir -p qemu-build
   cd qemu-build
+  export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
+  export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
   "../qemu-${QEMU_VER}/configure" \
     --cross-prefix="" \
-    --host-cc="$(xcrun --sdk macosx -f clang)" \
+    --host-cc="${CC_FOR_BUILD}" \
     --cc="${CC}" \
     --cxx="${CXX}" \
     --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -Wno-error" \
@@ -137,6 +139,7 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
     --target-list=aarch64-softmmu,x86_64-softmmu \
     --enable-tcg \
     --enable-slirp \
+    --disable-cocoa \
     --disable-sdl \
     --disable-gtk \
     --disable-vnc \
