@@ -154,7 +154,7 @@ EOF
   export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
   export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
   # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
-  python3 - "${WORK_DIR}/macos-native.txt" "qemu-${QEMU_VER}" <<'PYEOF'
+  python3 - "${WORK_DIR}/macos-native.txt" "../qemu-${QEMU_VER}" <<'PYEOF'
 import sys
 native_file, qdir = sys.argv[1], sys.argv[2]
 
