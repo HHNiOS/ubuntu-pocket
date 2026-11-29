@@ -28,30 +28,60 @@ jobs:
           path: dist/images/
           retention-days: 14
 
-  build-ios-ipa:
+  build-qemu-deps:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build tools
+      - name: Cache iOS sysroot deps
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: .build-qemu/sysroot-ios-arm64
+          key: ios-deps-v1-libffi3.4.8-glib2.82.2-slirp4.8.0
+
+      - name: Install meson & ninja
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: brew install meson ninja pkg-config
+
+      - name: Build iOS arm64 dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          brew install xcodegen meson ninja pkg-config cmake
-          python3 -m pip install --break-system-packages distlib
+          chmod +x scripts/build-qemu-ios.sh
+          ./scripts/build-qemu-ios.sh --deps-only
+
+  build-ios-ipa:
+    needs: build-qemu-deps
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore iOS sysroot deps
+        uses: actions/cache@v4
+        with:
+          path: .build-qemu/sysroot-ios-arm64
+          key: ios-deps-v1-libffi3.4.8-glib2.82.2-slirp4.8.0
 
       - name: Cache QEMU iOS libraries
         id: cache-qemu
         uses: actions/cache@v4
         with:
-          path: |
-            .build-qemu/sysroot-ios-arm64
-            Build/Frameworks
-          key: qemu-ios-9.1.2-${{ hashFiles('scripts/build-qemu-ios.sh') }}
+          path: Build/Frameworks
+          key: qemu-ios-9.1.2-v1-${{ hashFiles('scripts/build-qemu-ios.sh') }}
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen
+          if [ "${{ steps.cache-qemu.outputs.cache-hit }}" != "true" ]; then
+            brew install meson ninja pkg-config
+            python3 -m pip install --break-system-packages distlib
+          fi
 
       - name: Build libqemu for iOS arm64
         if: steps.cache-qemu.outputs.cache-hit != 'true'
         run: |
           chmod +x scripts/build-qemu-ios.sh
-          ./scripts/build-qemu-ios.sh
+          ./scripts/build-qemu-ios.sh --qemu-only
 
       - name: Generate Xcode project
         run: xcodegen generate

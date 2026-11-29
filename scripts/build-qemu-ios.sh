@@ -4,6 +4,7 @@ set -euo pipefail
 # Cross-compile QEMU softmmu (aarch64 + x86_64) as iOS arm64 dylibs on macOS.
 # Requires: Xcode, meson, ninja, pkg-config, cmake, python3.
 
+MODE="${1:-all}" # all | --deps-only | --qemu-only
 QEMU_VER="9.1.2"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORK_DIR="${ROOT_DIR}/.build-qemu"
@@ -23,7 +24,7 @@ COMMON_FLAGS="-arch arm64 -isysroot ${SDK_PATH} -miphoneos-version-min=16.0 -O2"
 export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="${PREFIX}/lib/pkgconfig"
 
-if [ ! -f "${PREFIX}/.deps-done" ]; then
+if [ "${MODE}" != "--qemu-only" ] && [ ! -f "${PREFIX}/.deps-done" ]; then
   echo "=== Building iOS arm64 dependencies (pixman, libslirp, glib) ==="
   cd "$WORK_DIR"
 
@@ -116,7 +117,7 @@ open(p, 'w').write(s)
   touch "${PREFIX}/.deps-done"
 fi
 
-if [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib" ] || [ ! -f "${OUT_DIR}/libqemu-x86_64.dylib" ]; then
+if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib" ] || [ ! -f "${OUT_DIR}/libqemu-x86_64.dylib" ]; }; then
   echo "=== Building QEMU ${QEMU_VER} iOS shared libraries ==="
   cd "$WORK_DIR"
   if [ ! -d "qemu-${QEMU_VER}" ]; then
