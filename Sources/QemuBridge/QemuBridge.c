@@ -38,7 +38,7 @@ int qb_create_serial_pair(int fds[2]) {
     return 0;
 }
 
-int qb_run_qemu(const char *dylib_name, int argc, char *const argv[], char *err_buf, int err_buf_len) {
+int qb_run_qemu(const char *dylib_name, int argc, char *const argv[], int log_fd, char *err_buf, int err_buf_len) {
     if (!dylib_name || argc <= 0 || !argv) {
         if (err_buf && err_buf_len > 0) snprintf(err_buf, err_buf_len, "Invalid arguments");
         return -EINVAL;
@@ -68,9 +68,24 @@ int qb_run_qemu(const char *dylib_name, int argc, char *const argv[], char *err_
         return -ENOSYS;
     }
 
+    int saved_stderr = -1;
+    if (log_fd >= 0) {
+        fflush(stderr);
+        saved_stderr = dup(STDERR_FILENO);
+        dup2(log_fd, STDERR_FILENO);
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
+
     q_init(argc, (char **)argv);
     int rc = q_loop();
     q_clean();
+
+    if (saved_stderr >= 0) {
+        fflush(stderr);
+        dup2(saved_stderr, STDERR_FILENO);
+        close(saved_stderr);
+    }
+
     dlclose(handle);
     return rc;
 }

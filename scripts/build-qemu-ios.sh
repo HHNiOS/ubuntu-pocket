@@ -121,16 +121,20 @@ open(p, 'w').write(s)
   touch "${PREFIX}/.deps-done"
 fi
 
-if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib" ] || [ ! -f "${OUT_DIR}/libqemu-x86_64.dylib" ]; }; then
-  echo "=== Building QEMU ${QEMU_VER} iOS shared libraries ==="
+if [ "${MODE}" != "--deps-only" ] && {
+  [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib" ] ||
+  [ ! -f "${OUT_DIR}/libqemu-x86_64.dylib" ] ||
+  [ ! -f "${OUT_DIR}/libqemu-aarch64-tci.dylib" ] ||
+  [ ! -f "${OUT_DIR}/libqemu-x86_64-tci.dylib" ] ||
+  [ ! -f "${OUT_DIR}/pc-bios/bios-256k.bin" ];
+}; then
+  echo "=== Building QEMU ${QEMU_VER} iOS shared libraries (JIT + TCI) ==="
   cd "$WORK_DIR"
   if [ ! -d "qemu-${QEMU_VER}" ]; then
     fetch "https://download.qemu.org/qemu-${QEMU_VER}.tar.xz" "qemu-${QEMU_VER}.tar.xz"
     tar -xf "qemu-${QEMU_VER}.tar.xz"
   fi
 
-  rm -rf qemu-build && mkdir -p qemu-build
-  cd qemu-build
   MAC_SDK="$(xcrun --sdk macosx --show-sdk-path)"
   MAC_CC="$(xcrun --sdk macosx -f clang)"
   MAC_CXX="$(xcrun --sdk macosx -f clang++)"
@@ -202,7 +206,7 @@ static inline char *qemu_ios_strchrnul(const char *s, int c) {
 EOF
 
   # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
-  python3 - "${WORK_DIR}/macos-native.txt" "../qemu-${QEMU_VER}" <<'PYEOF'
+  python3 - "${WORK_DIR}/macos-native.txt" "${WORK_DIR}/qemu-${QEMU_VER}" <<'PYEOF'
 import re, sys
 native_file, qdir = sys.argv[1], sys.argv[2]
 
@@ -222,35 +226,49 @@ tm = tm.replace("subdir('hexagon')", "# skipped hexagon")
 open(tmeson_path, "w").write(tm)
 PYEOF
 
-  "../qemu-${QEMU_VER}/configure" \
-    --cross-prefix="" \
-    --host-cc="${WORK_DIR}/bin/mac-clang" \
-    --cc="${CC}" \
-    --cxx="${CXX}" \
-    --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -include ${WORK_DIR}/ios_compat.h -Wno-error" \
-    --extra-ldflags="${COMMON_FLAGS} -L${PREFIX}/lib" \
-    --target-list=aarch64-softmmu,x86_64-softmmu \
-    --enable-tcg \
-    --enable-pixman \
-    --enable-slirp \
-    --disable-cocoa \
-    --disable-sdl \
-    --disable-gtk \
-    --disable-vnc \
-    --disable-curses \
-    --disable-docs \
-    --disable-tools \
-    --disable-werror \
-    --without-default-features \
-    --enable-virtfs
+  build_qemu_variant() {
+    local SUFFIX="$1"
+    local EXTRA_TCG="$2"
+    local BDIR="${WORK_DIR}/qemu-build${SUFFIX}"
 
-  ninja -j"$(sysctl -n hw.ncpu)" qemu-system-aarch64 qemu-system-x86_64
+    if [ -f "${OUT_DIR}/libqemu-aarch64${SUFFIX}.dylib" ] && [ -f "${OUT_DIR}/libqemu-x86_64${SUFFIX}.dylib" ]; then
+      return 0
+    fi
 
-  for ARCH in aarch64 x86_64; do
-    # Link target as real iOS MH_DYLIB exporting qemu_init / qemu_main_loop / qemu_cleanup
-    python3 - "${ARCH}" "${CC}" "${COMMON_FLAGS}" "${PREFIX}" "${OUT_DIR}" <<'PYEOF'
+    echo "=== Configuring QEMU ${QEMU_VER} variant '${SUFFIX:-jit}' ==="
+    rm -rf "$BDIR" && mkdir -p "$BDIR"
+    cd "$BDIR"
+
+    "../qemu-${QEMU_VER}/configure" \
+      --cross-prefix="" \
+      --host-cc="${WORK_DIR}/bin/mac-clang" \
+      --cc="${CC}" \
+      --cxx="${CXX}" \
+      --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -include ${WORK_DIR}/ios_compat.h -Wno-error" \
+      --extra-ldflags="${COMMON_FLAGS} -L${PREFIX}/lib" \
+      --target-list=aarch64-softmmu,x86_64-softmmu \
+      --enable-tcg \
+      ${EXTRA_TCG} \
+      --enable-pixman \
+      --enable-slirp \
+      --disable-cocoa \
+      --disable-sdl \
+      --disable-gtk \
+      --disable-vnc \
+      --disable-curses \
+      --disable-docs \
+      --disable-tools \
+      --disable-werror \
+      --without-default-features \
+      --enable-virtfs
+
+    ninja -j"$(sysctl -n hw.ncpu)" qemu-system-aarch64 qemu-system-x86_64
+
+    for ARCH in aarch64 x86_64; do
+      # Link target as real iOS MH_DYLIB exporting qemu_init / qemu_main_loop / qemu_cleanup
+      python3 - "${ARCH}" "${SUFFIX}" "${CC}" "${STRIP}" "${COMMON_FLAGS}" "${PREFIX}" "${OUT_DIR}" <<'PYEOF'
 import re, shlex, subprocess, sys
-arch, cc, cflags, prefix, out_dir = sys.argv[1:6]
+arch, suffix, cc, strip_bin, cflags, prefix, out_dir = sys.argv[1:8]
 ninja = open("build.ninja").read()
 m = re.search(rf"(?m)^build qemu-system-{arch}-unsigned:[^\n]*(?:\n [^\n]*)*", ninja)
 if not m:
@@ -294,12 +312,13 @@ if la_m:
             link_args.append(tok)
         i += 1
 
-out_dylib = f"{out_dir}/libqemu-{arch}.dylib"
+dylib_name = f"libqemu-{arch}{suffix}.dylib"
+out_dylib = f"{out_dir}/{dylib_name}"
 cmd = (
     [cc] + cflags.split()
     + [
         "-dynamiclib",
-        "-install_name", f"@rpath/libqemu-{arch}.dylib",
+        "-install_name", f"@rpath/{dylib_name}",
         "-Wl,-u,_qemu_init", "-Wl,-u,_qemu_main_loop", "-Wl,-u,_qemu_cleanup",
         "-o", out_dylib,
     ]
@@ -307,14 +326,31 @@ cmd = (
     + link_args
     + [f"-L{prefix}/lib", "-lglib-2.0", "-lgobject-2.0", "-lpixman-1", "-lslirp", "-lffi", "-lpcre2-8", "-lz", "-liconv", "-lresolv", "-lm", "-framework", "Foundation", "-framework", "CoreFoundation"]
 )
-print("Linking", f"libqemu-{arch}.dylib", "inputs=", len(inputs))
+print("Linking", dylib_name, "inputs=", len(inputs))
 subprocess.check_call(cmd)
+subprocess.check_call([strip_bin, "-x", out_dylib])
 
 exports = subprocess.check_output(["nm", "-gU", out_dylib], text=True)
 for sym in ("_qemu_init", "_qemu_main_loop", "_qemu_cleanup"):
     if sym not in exports:
         raise RuntimeError(f"Missing exported symbol {sym} in {out_dylib}")
 PYEOF
+    done
+
+    cd "$WORK_DIR"
+    rm -rf "$BDIR"
+  }
+
+  build_qemu_variant "" ""
+  build_qemu_variant "-tci" "--enable-tcg-interpreter"
+
+  mkdir -p "${OUT_DIR}/pc-bios"
+  for f in bios.bin bios-256k.bin bios-microvm.bin linuxboot.bin linuxboot_dma.bin \
+           kvmvapic.bin pvh.bin vgabios.bin vgabios-stdvga.bin vgabios-virtio.bin \
+           efi-e1000.rom efi-e1000e.rom efi-virtio.rom qboot.rom; do
+    if [ -f "${WORK_DIR}/qemu-${QEMU_VER}/pc-bios/${f}" ]; then
+      cp "${WORK_DIR}/qemu-${QEMU_VER}/pc-bios/${f}" "${OUT_DIR}/pc-bios/"
+    fi
   done
 fi
 

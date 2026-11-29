@@ -7,3 +7,4 @@ dist/
 *.xcodeproj/
 .DS_Store
 Resources/BundledImages/
+Resources/pc-bios/

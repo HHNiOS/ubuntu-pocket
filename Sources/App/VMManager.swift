@@ -23,10 +23,12 @@ enum GuestArch: String, CaseIterable, Identifiable {
         }
     }
 
-    var dylibName: String {
-        switch self {
-        case .x86_64: return "libqemu-x86_64.dylib"
-        case .arm64: return "libqemu-aarch64.dylib"
+    func dylibName(useTCI: Bool) -> String {
+        switch (self, useTCI) {
+        case (.x86_64, false): return "libqemu-x86_64.dylib"
+        case (.x86_64, true):  return "libqemu-x86_64-tci.dylib"
+        case (.arm64, false):  return "libqemu-aarch64.dylib"
+        case (.arm64, true):   return "libqemu-aarch64-tci.dylib"
         }
     }
 
@@ -36,10 +38,30 @@ enum GuestArch: String, CaseIterable, Identifiable {
     var compressedDiskName: String { "ubuntu-\(rawValue).img.gz" }
 }
 
+enum TCGEngineMode: String, CaseIterable, Identifiable {
+    case auto = "auto"
+    case tci = "tci"
+    case jit = "jit"
+
+    var id: String { rawValue }
+}
+
 final class VMManager: ObservableObject {
     @Published var selectedArch: GuestArch {
         didSet {
             UserDefaults.standard.set(selectedArch.rawValue, forKey: "selectedArch")
+            refreshStatus()
+        }
+    }
+    @Published var engineMode: TCGEngineMode {
+        didSet {
+            UserDefaults.standard.set(engineMode.rawValue, forKey: "engineMode")
+            refreshStatus()
+        }
+    }
+    @Published var language: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: "appLanguage")
             refreshStatus()
         }
     }
@@ -53,11 +75,12 @@ final class VMManager: ObservableObject {
     @Published var isPreparingImages: Bool = false
     @Published var jitEnabled: Bool = false
     @Published var keepAwake: Bool = false
-    @Published var statusMessage: String = "Ready"
+    @Published var statusMessage: String = ""
     @Published var imagesReady: Bool = false
 
     private var serialWriteFD: Int32 = -1
     private var serialReadSource: DispatchSourceRead?
+    private var logReadSource: DispatchSourceRead?
     private var audioPlayer: AVAudioPlayer?
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private let ioQueue = DispatchQueue(label: "com.ninh.ubuntupocket.serial", qos: .userInteractive)
@@ -65,9 +88,25 @@ final class VMManager: ObservableObject {
 
     var onSerialOutput: (([UInt8]) -> Void)?
 
+    var l10n: L10n { L10n(lang: language) }
+
+    var shouldUseTCI: Bool {
+        switch engineMode {
+        case .auto: return !jitEnabled
+        case .tci:  return true
+        case .jit:  return false
+        }
+    }
+
     init() {
         let savedArch = UserDefaults.standard.string(forKey: "selectedArch")
         self.selectedArch = GuestArch(rawValue: savedArch ?? "") ?? .x86_64
+
+        let savedEngine = UserDefaults.standard.string(forKey: "engineMode")
+        self.engineMode = TCGEngineMode(rawValue: savedEngine ?? "") ?? .auto
+
+        let savedLang = UserDefaults.standard.string(forKey: "appLanguage")
+        self.language = AppLanguage(rawValue: savedLang ?? "") ?? .system
 
         let savedMem = UserDefaults.standard.integer(forKey: "memoryMB")
         self.memoryMB = savedMem >= 512 ? savedMem : 1024
@@ -98,6 +137,10 @@ final class VMManager: ObservableObject {
         Bundle.main.url(forResource: "BundledImages", withExtension: nil)
     }
 
+    var bundledBiosDir: URL? {
+        Bundle.main.url(forResource: "pc-bios", withExtension: nil)
+    }
+
     func hasBundledImages(for arch: GuestArch) -> Bool {
         guard let dir = bundledImagesDir else { return false }
         let fm = FileManager.default
@@ -116,14 +159,11 @@ final class VMManager: ObservableObject {
         let bundledReady = hasBundledImages(for: selectedArch)
         imagesReady = docsReady || bundledReady
 
-        if isPreparingImages {
-            return
-        }
+        if isPreparingImages { return }
         if !imagesReady {
-            statusMessage = "Missing \(selectedArch.kernelName) / \(selectedArch.diskName)"
+            statusMessage = l10n.missing(selectedArch.kernelName, selectedArch.diskName)
         } else if !isRunning {
-            let suffix = docsReady ? "" : " (Bundled)"
-            statusMessage = (jitEnabled ? "Ready (JIT)" : "Ready (No JIT)") + suffix
+            statusMessage = l10n.ready(jit: jitEnabled, tci: shouldUseTCI, bundled: !docsReady)
         }
     }
 
@@ -147,8 +187,7 @@ final class VMManager: ObservableObject {
         let arch = selectedArch
         let fm = FileManager.default
         for name in [arch.kernelName, arch.initrdName, arch.diskName] {
-            let p = imagesDir.appendingPathComponent(name)
-            try? fm.removeItem(at: p)
+            try? fm.removeItem(at: imagesDir.appendingPathComponent(name))
         }
         ensureImagesReady(for: arch) { _ in }
     }
@@ -180,8 +219,8 @@ final class VMManager: ObservableObject {
         }
 
         isPreparingImages = true
-        statusMessage = "Preparing \(arch.shortLabel) Ubuntu image..."
-        emitConsole("\r\n[UbuntuPocket] Extracting bundled \(arch.shortLabel) image (first run)...\r\n")
+        statusMessage = l10n.preparing(arch.shortLabel)
+        emitConsole(l10n.extractingBanner(arch.shortLabel))
 
         vmQueue.async { [weak self] in
             guard let self = self else { return }
@@ -233,19 +272,40 @@ final class VMManager: ObservableObject {
 
     func startVM() {
         guard !isRunning, !isPreparingImages else { return }
+        jitEnabled = qb_is_jit_enabled()
         let arch = selectedArch
+        let useTCI = shouldUseTCI
         ensureImagesReady(for: arch) { [weak self] ok in
             guard let self = self else { return }
             guard ok else {
-                self.emitConsole("\r\n[UbuntuPocket] Missing image files in Documents/images/.\r\n" +
-                                 "Expected: \(arch.kernelName), \(arch.initrdName) (optional), \(arch.diskName)\r\n")
+                self.emitConsole("\r\n[UbuntuPocket] \(self.l10n.missing(arch.kernelName, arch.diskName))\r\n")
                 return
             }
-            self.launchQemu(arch: arch)
+            self.launchQemu(arch: arch, useTCI: useTCI)
         }
     }
 
-    private func launchQemu(arch: GuestArch) {
+    private func makeReadSource(fd: Int32) -> DispatchSourceRead {
+        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        src.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            let n = read(fd, &buf, buf.count)
+            if n > 0 {
+                let slice = Array(buf[0..<n])
+                DispatchQueue.main.async {
+                    self.onSerialOutput?(slice)
+                }
+            }
+        }
+        src.setCancelHandler {
+            close(fd)
+        }
+        src.resume()
+        return src
+    }
+
+    private func launchQemu(arch: GuestArch, useTCI: Bool) {
         var fds: [Int32] = [-1, -1]
         let pairRc = qb_create_serial_pair(&fds)
         guard pairRc == 0 else {
@@ -256,30 +316,23 @@ final class VMManager: ObservableObject {
         let uiFD = fds[0]
         let qemuFD = fds[1]
         serialWriteFD = uiFD
+        serialReadSource = makeReadSource(fd: uiFD)
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: uiFD, queue: ioQueue)
-        source.setEventHandler { [weak self] in
-            guard let self = self else { return }
-            var buf = [UInt8](repeating: 0, count: 4096)
-            let n = read(uiFD, &buf, buf.count)
-            if n > 0 {
-                let slice = Array(buf[0..<n])
-                DispatchQueue.main.async {
-                    self.onSerialOutput?(slice)
-                }
-            }
+        var logPipe: [Int32] = [-1, -1]
+        var logWriteFD: Int32 = -1
+        if pipe(&logPipe) == 0 {
+            let flags = fcntl(logPipe[0], F_GETFL, 0)
+            if flags >= 0 { _ = fcntl(logPipe[0], F_SETFL, flags | O_NONBLOCK) }
+            logReadSource = makeReadSource(fd: logPipe[0])
+            logWriteFD = logPipe[1]
         }
-        source.setCancelHandler {
-            close(uiFD)
-        }
-        source.resume()
-        serialReadSource = source
 
-        let args = buildQemuArgs(arch: arch, serialFD: qemuFD)
-        let dylib = arch.dylibName
+        let args = buildQemuArgs(arch: arch, useTCI: useTCI, serialFD: qemuFD)
+        let dylib = arch.dylibName(useTCI: useTCI)
 
         isRunning = true
-        statusMessage = jitEnabled ? "Running \(arch.shortLabel) (JIT)" : "Running \(arch.shortLabel)"
+        statusMessage = l10n.running(arch.shortLabel, tci: useTCI)
+        emitConsole(l10n.bootingBanner(arch.shortLabel, tci: useTCI))
         beginBgTask()
 
         vmQueue.async { [weak self] in
@@ -287,18 +340,21 @@ final class VMManager: ObservableObject {
             defer { cArgs.forEach { free($0) } }
 
             var errBuf = [CChar](repeating: 0, count: 512)
-            let rc = qb_run_qemu(dylib, Int32(cArgs.count), &cArgs, &errBuf, Int32(errBuf.count))
+            let rc = qb_run_qemu(dylib, Int32(cArgs.count), &cArgs, logWriteFD, &errBuf, Int32(errBuf.count))
             close(qemuFD)
+            if logWriteFD >= 0 { close(logWriteFD) }
 
             let errStr = String(cString: errBuf)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.serialReadSource?.cancel()
                 self.serialReadSource = nil
+                self.logReadSource?.cancel()
+                self.logReadSource = nil
                 self.serialWriteFD = -1
                 self.isRunning = false
                 self.endBgTask()
-                self.statusMessage = rc == 0 ? "Stopped" : "Exited (\(rc)): \(errStr)"
+                self.statusMessage = rc == 0 ? self.l10n.stopped : self.l10n.exited(rc, errStr)
                 self.emitConsole("\r\n[QEMU exited with code \(rc)] \(errStr)\r\n")
             }
         }
@@ -326,7 +382,7 @@ final class VMManager: ObservableObject {
         }
     }
 
-    private func buildQemuArgs(arch: GuestArch, serialFD: Int32) -> [String] {
+    private func buildQemuArgs(arch: GuestArch, useTCI: Bool, serialFD: Int32) -> [String] {
         let kernel = imagesDir.appendingPathComponent(arch.kernelName).path
         let initrd = imagesDir.appendingPathComponent(arch.initrdName).path
         let disk = imagesDir.appendingPathComponent(arch.diskName).path
@@ -334,16 +390,20 @@ final class VMManager: ObservableObject {
 
         var args: [String] = ["qemu"]
 
+        if let biosDir = bundledBiosDir {
+            args += ["-L", biosDir.path]
+        }
+
         switch arch {
         case .arm64:
             args += ["-M", "virt", "-cpu", "cortex-a72"]
             args += ["-append", "console=ttyAMA0 root=/dev/vda rw earlycon=pl011,0x09000000"]
         case .x86_64:
             args += ["-M", "q35", "-cpu", "qemu64"]
-            args += ["-append", "console=ttyS0 root=/dev/vda rw"]
+            args += ["-append", "earlyprintk=serial,ttyS0,115200 console=ttyS0 root=/dev/vda rw"]
         }
 
-        let tcg = jitEnabled ? "tcg,thread=multi" : "tcg,thread=single"
+        let tcg = (!useTCI && jitEnabled) ? "tcg,thread=multi" : "tcg,thread=single"
         args += ["-accel", tcg]
         args += ["-smp", "\(cpuCores)", "-m", "\(memoryMB)"]
         args += ["-nographic", "-nodefaults"]

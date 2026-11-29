@@ -89,6 +89,13 @@ jobs:
           name: ubuntu-24.04-images
           path: Resources/BundledImages
 
+      - name: Stage QEMU pc-bios for bundling into IPA
+        run: |
+          if [ -d Build/Frameworks/pc-bios ]; then
+            mkdir -p Resources/pc-bios
+            cp -R Build/Frameworks/pc-bios/. Resources/pc-bios/
+          fi
+
       - name: Generate Xcode project
         run: xcodegen generate
 

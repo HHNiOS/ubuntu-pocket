@@ -18,7 +18,8 @@ struct ContentView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
+        let t = vm.l10n
+        return HStack(spacing: 8) {
             Text(vm.selectedArch.shortLabel)
                 .font(.caption.bold())
                 .padding(.horizontal, 8)
@@ -27,12 +28,12 @@ struct ContentView: View {
                 .foregroundColor(.white)
                 .clipShape(Capsule())
 
-            Text(vm.jitEnabled ? "JIT" : "NO-JIT")
+            Text(vm.jitEnabled ? "JIT" : (vm.shouldUseTCI ? "TCI" : "NO-JIT"))
                 .font(.caption2.bold())
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(vm.jitEnabled ? Color.green.opacity(0.25) : Color.orange.opacity(0.25))
-                .foregroundColor(vm.jitEnabled ? .green : .orange)
+                .background(vm.jitEnabled ? Color.green.opacity(0.25) : Color.blue.opacity(0.25))
+                .foregroundColor(vm.jitEnabled ? .green : .cyan)
                 .clipShape(Capsule())
 
             Text(vm.statusMessage)
@@ -58,7 +59,7 @@ struct ContentView: View {
                     vm.startVM()
                 }
             } label: {
-                Text(vm.isPreparingImages ? "..." : (vm.isRunning ? "Poweroff" : "Boot"))
+                Text(vm.isPreparingImages ? "..." : (vm.isRunning ? t.poweroff : t.boot))
                     .font(.caption.bold())
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -80,10 +81,11 @@ private struct SettingsView: View {
     @State private var showImporter = false
 
     var body: some View {
-        NavigationStack {
+        let t = vm.l10n
+        return NavigationStack {
             Form {
-                Section("Architecture") {
-                    Picker("Guest CPU", selection: $vm.selectedArch) {
+                Section(t.archSection) {
+                    Picker(t.guestCPU, selection: $vm.selectedArch) {
                         ForEach(GuestArch.allCases) { arch in
                             Text(arch.displayName).tag(arch)
                         }
@@ -92,50 +94,75 @@ private struct SettingsView: View {
                     .disabled(vm.isRunning || vm.isPreparingImages)
                 }
 
-                Section("Resources") {
+                Section {
+                    Picker(t.enginePicker, selection: $vm.engineMode) {
+                        Text(t.engineAuto).tag(TCGEngineMode.auto)
+                        Text(t.engineTCI).tag(TCGEngineMode.tci)
+                        Text(t.engineJIT).tag(TCGEngineMode.jit)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(vm.isRunning || vm.isPreparingImages)
+
+                    Text(vm.engineMode == .jit && !vm.jitEnabled ? t.engineWarnNoJit : t.engineHintAuto)
+                        .font(.caption)
+                        .foregroundColor(vm.engineMode == .jit && !vm.jitEnabled ? .orange : .secondary)
+                } header: {
+                    Text(t.engineSection)
+                }
+
+                Section(t.resourcesSection) {
                     Stepper("RAM: \(vm.memoryMB) MB", value: $vm.memoryMB, in: 512...2048, step: 256)
                         .disabled(vm.isRunning)
-                    Stepper("CPU Cores: \(vm.cpuCores)", value: $vm.cpuCores, in: 1...4, step: 1)
+                    Stepper("\(t.cpuCores): \(vm.cpuCores)", value: $vm.cpuCores, in: 1...4, step: 1)
                         .disabled(vm.isRunning)
-                    Toggle("Keep Screen & Background Awake", isOn: Binding(
+                    Toggle(t.keepAwake, isOn: Binding(
                         get: { vm.keepAwake },
                         set: { vm.toggleKeepAwake($0) }
                     ))
                 }
 
-                Section("Images") {
+                Section(t.languageSection) {
+                    Picker(t.languagePicker, selection: $vm.language) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Text(lang.optionTitle(in: vm.language)).tag(lang)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section(t.imagesSection) {
                     HStack {
-                        Text("Status")
+                        Text(t.statusLabel)
                         Spacer()
                         Text(vm.statusMessage)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.trailing)
                     }
 
-                    Button("Import Custom Image Files...") {
+                    Button(t.importCustom) {
                         showImporter = true
                     }
                     .disabled(vm.isRunning || vm.isPreparingImages)
 
                     if vm.hasBundledImages(for: vm.selectedArch) {
-                        Button("Reset Bundled \(vm.selectedArch.shortLabel) Image", role: .destructive) {
+                        Button(t.resetBundled(vm.selectedArch.shortLabel), role: .destructive) {
                             vm.resetBundledImages()
                         }
                         .disabled(vm.isRunning || vm.isPreparingImages)
                     }
                 }
 
-                Section("Paths") {
-                    Text("Shared folder (iOS): Documents/shared\nInside Ubuntu: /mnt/ios")
+                Section(t.pathsSection) {
+                    Text(t.pathsNote)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle(t.settingsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button(t.done) { dismiss() }
                 }
             }
             .fileImporter(

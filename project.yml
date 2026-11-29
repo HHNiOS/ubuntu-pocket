@@ -23,6 +23,9 @@ targets:
       - path: Resources/BundledImages
         type: folder
         optional: true
+      - path: Resources/pc-bios
+        type: folder
+        optional: true
     dependencies:
       - package: SwiftTerm
       - sdk: AVFoundation.framework
