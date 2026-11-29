@@ -176,11 +176,18 @@ EOF
 #include <stdlib.h>
 #include <spawn.h>
 #include <pthread.h>
+#include <string.h>
+#include <sys/mount.h>
 #define fork() (-1)
 #define vfork() (-1)
 #define posix_spawn(p, path, fa, attr, argv, envp) (-1)
 #define posix_spawnp(p, file, fa, attr, argv, envp) (-1)
 #define pthread_jit_write_protect_np(enabled) ((void)(enabled))
+static inline char *qemu_ios_strchrnul(const char *s, int c) {
+    char *p = strchr(s, c);
+    return p ? p : (char *)(s + strlen(s));
+}
+#define strchrnul qemu_ios_strchrnul
 #endif
 #endif
 #endif
