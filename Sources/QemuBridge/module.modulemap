@@ -1,0 +1,4 @@
+module QemuBridge {
+    header "QemuBridge.h"
+    export *
+}

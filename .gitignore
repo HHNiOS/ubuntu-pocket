@@ -1,0 +1,8 @@
+.build-qemu/
+Build/
+build/
+Payload/
+dist/
+*.ipa
+*.xcodeproj/
+.DS_Store

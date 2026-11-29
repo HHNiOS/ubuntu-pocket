@@ -1,0 +1,85 @@
+name: Build UbuntuPocket IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ubuntu-images:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs curl dpkg-dev
+
+      - name: Build Ubuntu 24.04 rootfs (arm64 + x86_64)
+        run: |
+          chmod +x scripts/build-ubuntu-rootfs.sh
+          ./scripts/build-ubuntu-rootfs.sh "${{ github.workspace }}/dist/images"
+
+      - name: Upload Ubuntu images artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-24.04-images
+          path: dist/images/
+          retention-days: 14
+
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          brew install xcodegen meson ninja pkg-config cmake
+
+      - name: Cache QEMU iOS libraries
+        id: cache-qemu
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build-qemu/sysroot-ios-arm64
+            Build/Frameworks
+          key: qemu-ios-9.1.2-${{ hashFiles('scripts/build-qemu-ios.sh') }}
+
+      - name: Build libqemu for iOS arm64
+        if: steps.cache-qemu.outputs.cache-hit != 'true'
+        run: |
+          chmod +x scripts/build-qemu-ios.sh
+          ./scripts/build-qemu-ios.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned UbuntuPocket.app
+        run: |
+          xcodebuild \
+            -project UbuntuPocket.xcodeproj \
+            -scheme UbuntuPocket \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Embed libqemu dylibs & package IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/UbuntuPocket.app"
+          mkdir -p "${APP_PATH}/Frameworks"
+          cp Build/Frameworks/libqemu-*.dylib "${APP_PATH}/Frameworks/" || true
+          mkdir -p Payload
+          cp -R "${APP_PATH}" Payload/
+          zip -r -9 UbuntuPocket-unsigned.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UbuntuPocket-IPA
+          path: UbuntuPocket-unsigned.ipa
+          retention-days: 30
