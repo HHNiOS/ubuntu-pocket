@@ -175,11 +175,12 @@ EOF
 #include <unistd.h>
 #include <stdlib.h>
 #include <spawn.h>
+#include <pthread.h>
 #define fork() (-1)
 #define vfork() (-1)
-#define system(cmd) ((void)(cmd), -1)
 #define posix_spawn(p, path, fa, attr, argv, envp) (-1)
 #define posix_spawnp(p, file, fa, attr, argv, envp) (-1)
+#define pthread_jit_write_protect_np(enabled) ((void)(enabled))
 #endif
 #endif
 #endif
