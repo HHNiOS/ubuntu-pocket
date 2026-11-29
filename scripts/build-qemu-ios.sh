@@ -153,15 +153,34 @@ EOF
 
   export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
   export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
+  # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
+  python3 - "${WORK_DIR}/macos-native.txt" "qemu-${QEMU_VER}" <<'PYEOF'
+import sys
+native_file, qdir = sys.argv[1], sys.argv[2]
+
+cfg_path = f"{qdir}/configure"
+cfg = open(cfg_path).read()
+if native_file not in cfg:
+    cfg = cfg.replace('"$meson" setup ', f'"$meson" setup --native-file="{native_file}" ')
+    cfg = cfg.replace('${meson} setup ', f'${{meson}} setup --native-file="{native_file}" ')
+    open(cfg_path, "w").write(cfg)
+
+tmeson_path = f"{qdir}/target/meson.build"
+tm = open(tmeson_path).read()
+tm = tm.replace("subdir('hexagon')", "# skipped hexagon")
+open(tmeson_path, "w").write(tm)
+PYEOF
+
   "../qemu-${QEMU_VER}/configure" \
     --cross-prefix="" \
-    --host-cc="${CC_FOR_BUILD}" \
+    --host-cc="${MAC_CC}" \
     --cc="${CC}" \
     --cxx="${CXX}" \
     --extra-cflags="${COMMON_FLAGS} -I${PREFIX}/include -Wno-error" \
     --extra-ldflags="${COMMON_FLAGS} -L${PREFIX}/lib" \
     --target-list=aarch64-softmmu,x86_64-softmmu \
     --enable-tcg \
+    --enable-pixman \
     --enable-slirp \
     --disable-cocoa \
     --disable-sdl \
