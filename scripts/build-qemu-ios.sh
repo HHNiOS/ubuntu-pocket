@@ -182,6 +182,10 @@ EOF
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mount.h>
+#ifdef FSCALE
+#undef FSCALE
+#endif
 #define fork() (-1)
 #define vfork() (-1)
 #define posix_spawn(p, path, fa, attr, argv, envp) (-1)
@@ -197,7 +201,7 @@ static inline char *qemu_ios_strchrnul(const char *s, int c) {
 #endif
 EOF
 
-  # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, skip unused hexagon target, and add <sys/mount.h> to block/file-posix.c
+  # Patch QEMU configure to pass macos-native.txt directly to pyvenv meson, and skip unused hexagon target
   python3 - "${WORK_DIR}/macos-native.txt" "../qemu-${QEMU_VER}" <<'PYEOF'
 import re, sys
 native_file, qdir = sys.argv[1], sys.argv[2]
@@ -216,12 +220,6 @@ tmeson_path = f"{qdir}/target/meson.build"
 tm = open(tmeson_path).read()
 tm = tm.replace("subdir('hexagon')", "# skipped hexagon")
 open(tmeson_path, "w").write(tm)
-
-fposix_path = f"{qdir}/block/file-posix.c"
-fp = open(fposix_path).read()
-if "<sys/mount.h>" not in fp:
-    fp = fp.replace('#include "qemu/osdep.h"', '#include "qemu/osdep.h"\n#include <sys/mount.h>', 1)
-    open(fposix_path, "w").write(fp)
 PYEOF
 
   "../qemu-${QEMU_VER}/configure" \
