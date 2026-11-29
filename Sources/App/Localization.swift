@@ -109,4 +109,16 @@ struct L10n {
         return vi ? "\r\n[UbuntuPocket] Đang khởi động \(arch) (\(mode))...\r\n"
                   : "\r\n[UbuntuPocket] Booting \(arch) (\(mode))...\r\n"
     }
+
+    var stageExtracting: String { vi ? "Đang giải nén image..." : "Extracting system image..." }
+    var stageStartingVM: String { vi ? "Đang khởi tạo máy ảo QEMU..." : "Initializing QEMU..." }
+    var stageKernel: String { vi ? "Đang nạp nhân Linux..." : "Booting Linux kernel..." }
+    var stageRootfs: String { vi ? "Đang gắn hệ thống tệp..." : "Mounting root filesystem..." }
+    var stageShell: String { vi ? "Đang mở Ubuntu shell..." : "Starting Ubuntu shell..." }
+    var stageReady: String { vi ? "Ubuntu đã sẵn sàng!" : "Ubuntu ready!" }
+    var showTerminalBtn: String { vi ? "Xem Terminal" : "Show Terminal" }
+    var bootWaitHint: String {
+        vi ? "Chế độ Không JIT (TCI) lần đầu boot có thể mất 30–120 giây."
+           : "No-JIT (TCI) mode may take 30–120s on boot."
+    }
 }

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -102,8 +103,11 @@ static bool is_all_zero(const uint8_t *buf, size_t len) {
     return true;
 }
 
-int qb_gunzip_file(const char *src_gz_path, const char *dst_path) {
+int qb_gunzip_file(const char *src_gz_path, const char *dst_path, qb_progress_fn progress_cb, void *ctx) {
     if (!src_gz_path || !dst_path) return -EINVAL;
+
+    struct stat st;
+    off_t src_size = (stat(src_gz_path, &st) == 0 && st.st_size > 0) ? st.st_size : 0;
 
     gzFile gz = gzopen(src_gz_path, "rb");
     if (!gz) return -(errno ? errno : EIO);
@@ -124,6 +128,7 @@ int qb_gunzip_file(const char *src_gz_path, const char *dst_path) {
     }
 
     off_t total = 0;
+    double last_reported = -1.0;
     int rc = 0;
     for (;;) {
         int n = gzread(gz, buf, (unsigned int)chunk_size);
@@ -153,6 +158,14 @@ int qb_gunzip_file(const char *src_gz_path, const char *dst_path) {
             if (rc != 0) break;
         }
         total += (off_t)n;
+        if (progress_cb && src_size > 0) {
+            double frac = (double)gzoffset(gz) / (double)src_size;
+            if (frac > 1.0) frac = 1.0;
+            if (frac - last_reported >= 0.01) {
+                last_reported = frac;
+                progress_cb(frac, ctx);
+            }
+        }
     }
 
     if (rc == 0 && ftruncate(out_fd, total) != 0) {
@@ -162,6 +175,10 @@ int qb_gunzip_file(const char *src_gz_path, const char *dst_path) {
     free(buf);
     close(out_fd);
     gzclose(gz);
-    if (rc != 0) unlink(dst_path);
+    if (rc != 0) {
+        unlink(dst_path);
+    } else if (progress_cb) {
+        progress_cb(1.0, ctx);
+    }
     return rc;
 }

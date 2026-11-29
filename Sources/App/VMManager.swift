@@ -77,12 +77,20 @@ final class VMManager: ObservableObject {
     @Published var keepAwake: Bool = false
     @Published var statusMessage: String = ""
     @Published var imagesReady: Bool = false
+    @Published var bootProgress: Double = 0.0
+    @Published var bootStageText: String = ""
+    @Published var bootLogTail: String = ""
+    @Published var showBootOverlay: Bool = false
+    @Published var bootCompleted: Bool = false
 
     private var serialWriteFD: Int32 = -1
     private var serialReadSource: DispatchSourceRead?
     private var logReadSource: DispatchSourceRead?
     private var audioPlayer: AVAudioPlayer?
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var bootTimer: Timer?
+    private var bootMaxCap: Double = 0.62
+    private var serialLineBuffer: String = ""
     private let ioQueue = DispatchQueue(label: "com.ninh.ubuntupocket.serial", qos: .userInteractive)
     private let vmQueue = DispatchQueue(label: "com.ninh.ubuntupocket.qemu", qos: .userInitiated)
 
@@ -220,6 +228,9 @@ final class VMManager: ObservableObject {
 
         isPreparingImages = true
         statusMessage = l10n.preparing(arch.shortLabel)
+        bootStageText = l10n.stageExtracting
+        bootProgress = 0.02
+        showBootOverlay = true
         emitConsole(l10n.extractingBanner(arch.shortLabel))
 
         vmQueue.async { [weak self] in
@@ -242,7 +253,15 @@ final class VMManager: ObservableObject {
                     if fm.fileExists(atPath: srcGz.path) {
                         let tmpDisk = self.imagesDir.appendingPathComponent(arch.diskName + ".tmp")
                         try? fm.removeItem(at: tmpDisk)
-                        let rc = qb_gunzip_file(srcGz.path, tmpDisk.path)
+                        let ctx = Unmanaged.passRetained(self).toOpaque()
+                        let rc = qb_gunzip_file(srcGz.path, tmpDisk.path, { progress, rawCtx in
+                            guard let rawCtx = rawCtx else { return }
+                            let mgr = Unmanaged<VMManager>.fromOpaque(rawCtx).takeUnretainedValue()
+                            DispatchQueue.main.async {
+                                mgr.updateExtractProgress(progress)
+                            }
+                        }, ctx)
+                        Unmanaged<VMManager>.fromOpaque(ctx).release()
                         if rc != 0 {
                             extractErr = "Decompress failed (errno \(rc))"
                         } else {
@@ -261,12 +280,78 @@ final class VMManager: ObservableObject {
                 self.refreshStatus()
                 if let err = extractErr {
                     self.statusMessage = err
+                    self.showBootOverlay = false
                     self.emitConsole("\r\n[UbuntuPocket] \(err)\r\n")
                     completion(false)
                 } else {
+                    self.bootProgress = max(self.bootProgress, 0.35)
                     completion(true)
                 }
             }
+        }
+    }
+
+    func updateExtractProgress(_ fraction: Double) {
+        let clamped = min(max(fraction, 0.0), 1.0)
+        bootProgress = max(bootProgress, clamped * 0.35)
+        bootStageText = l10n.stageExtracting
+    }
+
+    func dismissBootOverlay() {
+        showBootOverlay = false
+        stopBootTimer()
+    }
+
+    private func startBootTimer() {
+        stopBootTimer()
+        bootTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.isRunning, !self.bootCompleted else { return }
+            if self.bootProgress < self.bootMaxCap {
+                let step = (self.bootMaxCap - self.bootProgress) * 0.08
+                self.bootProgress = min(self.bootMaxCap, self.bootProgress + max(step, 0.005))
+            }
+        }
+    }
+
+    private func stopBootTimer() {
+        bootTimer?.invalidate()
+        bootTimer = nil
+    }
+
+    private func observeBootOutput(_ bytes: [UInt8]) {
+        guard !bootCompleted, let chunk = String(bytes: bytes, encoding: .utf8) else { return }
+        serialLineBuffer += chunk
+        if serialLineBuffer.count > 4096 {
+            serialLineBuffer = String(serialLineBuffer.suffix(2048))
+        }
+        let lines = serialLineBuffer.components(separatedBy: CharacterSet.newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if let last = lines.last {
+            bootLogTail = String(last.suffix(90))
+        }
+
+        let lower = serialLineBuffer.lowercased()
+        if lower.contains("ubuntu 24.04") || lower.contains("shared ios folder") || lower.contains("root@ubuntu-pocket") {
+            bootCompleted = true
+            bootProgress = 1.0
+            bootStageText = l10n.stageReady
+            stopBootTimer()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.showBootOverlay = false
+            }
+        } else if lower.contains("pocket-init") || lower.contains("run /sbin/init") || lower.contains("switch_root") {
+            bootMaxCap = 0.96
+            if bootProgress < 0.85 { bootProgress = 0.85 }
+            bootStageText = l10n.stageShell
+        } else if lower.contains("vfs: mounted root") || lower.contains("ext4-fs") || lower.contains("virtio_blk") {
+            bootMaxCap = 0.84
+            if bootProgress < 0.70 { bootProgress = 0.70 }
+            bootStageText = l10n.stageRootfs
+        } else if lower.contains("linux version") || lower.contains("booting linux") || lower.contains("earlycon") {
+            bootMaxCap = 0.68
+            if bootProgress < 0.50 { bootProgress = 0.50 }
+            bootStageText = l10n.stageKernel
         }
     }
 
@@ -275,9 +360,19 @@ final class VMManager: ObservableObject {
         jitEnabled = qb_is_jit_enabled()
         let arch = selectedArch
         let useTCI = shouldUseTCI
+        bootCompleted = false
+        bootLogTail = ""
+        serialLineBuffer = ""
+        bootProgress = 0.05
+        bootMaxCap = 0.62
+        bootStageText = l10n.stageStartingVM
+        showBootOverlay = true
+
         ensureImagesReady(for: arch) { [weak self] ok in
             guard let self = self else { return }
             guard ok else {
+                self.showBootOverlay = false
+                self.stopBootTimer()
                 self.emitConsole("\r\n[UbuntuPocket] \(self.l10n.missing(arch.kernelName, arch.diskName))\r\n")
                 return
             }
@@ -294,6 +389,7 @@ final class VMManager: ObservableObject {
             if n > 0 {
                 let slice = Array(buf[0..<n])
                 DispatchQueue.main.async {
+                    self.observeBootOutput(slice)
                     self.onSerialOutput?(slice)
                 }
             }
@@ -332,6 +428,9 @@ final class VMManager: ObservableObject {
 
         isRunning = true
         statusMessage = l10n.running(arch.shortLabel, tci: useTCI)
+        bootStageText = l10n.stageKernel
+        if bootProgress < 0.38 { bootProgress = 0.38 }
+        startBootTimer()
         emitConsole(l10n.bootingBanner(arch.shortLabel, tci: useTCI))
         beginBgTask()
 
@@ -353,6 +452,8 @@ final class VMManager: ObservableObject {
                 self.logReadSource = nil
                 self.serialWriteFD = -1
                 self.isRunning = false
+                self.showBootOverlay = false
+                self.stopBootTimer()
                 self.endBgTask()
                 self.statusMessage = rc == 0 ? self.l10n.stopped : self.l10n.exited(rc, errStr)
                 self.emitConsole("\r\n[QEMU exited with code \(rc)] \(errStr)\r\n")

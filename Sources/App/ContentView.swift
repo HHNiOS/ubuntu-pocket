@@ -8,12 +8,86 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             headerBar
-            TerminalContainer(vm: vm)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+            ZStack {
+                TerminalContainer(vm: vm)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+
+                if vm.showBootOverlay {
+                    bootOverlay
+                        .transition(.opacity)
+                }
+            }
         }
+        .animation(.easeInOut(duration: 0.2), value: vm.showBootOverlay)
         .background(Color(red: 0.06, green: 0.07, blue: 0.10))
         .sheet(isPresented: $showSettings) {
             SettingsView(vm: vm)
+        }
+    }
+
+    private var bootOverlay: some View {
+        let t = vm.l10n
+        let pct = Int((vm.bootProgress * 100).rounded())
+        return ZStack {
+            Color.black.opacity(0.78)
+                .ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                HStack {
+                    Text(vm.selectedArch.displayName)
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Spacer()
+                    Text("\(pct)%")
+                        .font(.title2.monospacedDigit().bold())
+                        .foregroundColor(.cyan)
+                }
+
+                ProgressView(value: vm.bootProgress, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(.cyan)
+
+                HStack {
+                    Text(vm.bootStageText)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.9))
+                    Spacer()
+                }
+
+                if !vm.bootLogTail.isEmpty {
+                    Text(vm.bootLogTail)
+                        .font(.caption2.monospaced())
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Color.white.opacity(0.06))
+                        .cornerRadius(8)
+                }
+
+                if vm.shouldUseTCI {
+                    Text(t.bootWaitHint)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Button(t.showTerminalBtn) {
+                    vm.dismissBootOverlay()
+                }
+                .font(.caption.bold())
+                .foregroundColor(.cyan)
+                .padding(.top, 4)
+            }
+            .padding(20)
+            .frame(maxWidth: 340)
+            .background(Color(red: 0.12, green: 0.13, blue: 0.19))
+            .cornerRadius(16)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            )
+            .padding(.horizontal, 24)
         }
     }
 
