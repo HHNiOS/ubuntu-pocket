@@ -127,9 +127,27 @@ if [ "${MODE}" != "--deps-only" ] && { [ ! -f "${OUT_DIR}/libqemu-aarch64.dylib"
 
   rm -rf qemu-build && mkdir -p qemu-build
   cd qemu-build
+  cat > "${WORK_DIR}/macos-native.txt" <<EOF
+[binaries]
+c = '$(xcrun --sdk macosx -f clang)'
+cpp = '$(xcrun --sdk macosx -f clang++)'
+ar = '$(xcrun --sdk macosx -f ar)'
+strip = '$(xcrun --sdk macosx -f strip)'
+EOF
+  cat > "${WORK_DIR}/meson-wrap.sh" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "setup" ]; then
+  shift
+  exec meson setup "\$@" --native-file="${WORK_DIR}/macos-native.txt"
+fi
+exec meson "\$@"
+EOF
+  chmod +x "${WORK_DIR}/meson-wrap.sh"
+
   export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
   export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
   "../qemu-${QEMU_VER}/configure" \
+    --meson="${WORK_DIR}/meson-wrap.sh" \
     --cross-prefix="" \
     --host-cc="${CC_FOR_BUILD}" \
     --cc="${CC}" \
