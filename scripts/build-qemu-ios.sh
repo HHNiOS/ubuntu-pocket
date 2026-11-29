@@ -70,11 +70,11 @@ EOF
       make -j"$(sysctl -n hw.ncpu)" install
     )
 
-  # 3. libffi
-  curl -fsSL "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz" -o libffi.tar.gz
+  # 3. libffi (>= 3.4.8 fixes Xcode 16 aarch64 sysv.S CFI error)
+  curl -fsSL "https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz" -o libffi.tar.gz
   tar -xf libffi.tar.gz
   (
-    cd libffi-3.4.6
+    cd libffi-3.4.8
     CC="${CC}" CFLAGS="${COMMON_FLAGS}" ./configure --host=aarch64-apple-darwin --prefix="${PREFIX}" --disable-shared --enable-static
     make -j"$(sysctl -n hw.ncpu)" install
   )
