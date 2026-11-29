@@ -252,7 +252,9 @@ PYEOF
 import re, shlex, subprocess, sys
 arch, cc, cflags, prefix, out_dir = sys.argv[1:6]
 ninja = open("build.ninja").read()
-m = re.search(rf"(?m)^build qemu-system-{arch}:[^\n]*(?:\n [^\n]*)*", ninja)
+m = re.search(rf"(?m)^build qemu-system-{arch}-unsigned:[^\n]*(?:\n [^\n]*)*", ninja)
+if not m:
+    m = re.search(rf"(?m)^build qemu-system-{arch}:[^\n]*(?:\n [^\n]*)*", ninja)
 if not m:
     raise RuntimeError(f"Could not find build rule for qemu-system-{arch}")
 block = m.group(0).replace("$\n", " ")
@@ -262,6 +264,8 @@ parts = header.split("|")[0].split()
 if parts:
     parts = parts[1:]  # drop ninja rule name (e.g. c_LINKER)
 inputs = [tok for tok in parts if (tok.endswith(".o") or tok.endswith(".a") or tok.endswith(".fa")) and "system_main" not in tok]
+if not inputs:
+    raise RuntimeError(f"No object/archive inputs parsed for qemu-system-{arch} from: {header[:200]}")
 
 link_args = []
 la_m = re.search(r"^\s*LINK_ARGS\s*=\s*(.+)$", block, re.M)
