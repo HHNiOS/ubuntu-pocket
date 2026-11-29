@@ -134,20 +134,23 @@ cpp = '$(xcrun --sdk macosx -f clang++)'
 ar = '$(xcrun --sdk macosx -f ar)'
 strip = '$(xcrun --sdk macosx -f strip)'
 EOF
-  cat > "${WORK_DIR}/meson-wrap.sh" <<EOF
+  mkdir -p "${WORK_DIR}/bin"
+  REAL_MESON="$(command -v meson)"
+  cat > "${WORK_DIR}/bin/meson" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = "setup" ]; then
   shift
-  exec meson setup "\$@" --native-file="${WORK_DIR}/macos-native.txt"
+  exec "${REAL_MESON}" setup "\$@" --native-file="${WORK_DIR}/macos-native.txt"
 fi
-exec meson "\$@"
+exec "${REAL_MESON}" "\$@"
 EOF
-  chmod +x "${WORK_DIR}/meson-wrap.sh"
+  chmod +x "${WORK_DIR}/bin/meson"
+  export PATH="${WORK_DIR}/bin:${PATH}"
+  export MESON="${WORK_DIR}/bin/meson"
 
   export CC_FOR_BUILD="$(xcrun --sdk macosx -f clang)"
   export CXX_FOR_BUILD="$(xcrun --sdk macosx -f clang++)"
   "../qemu-${QEMU_VER}/configure" \
-    --meson="${WORK_DIR}/meson-wrap.sh" \
     --cross-prefix="" \
     --host-cc="${CC_FOR_BUILD}" \
     --cc="${CC}" \
